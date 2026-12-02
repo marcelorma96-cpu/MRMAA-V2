@@ -1,0 +1,59 @@
+VALIDACIÓN · COPIAR Y PEGAR HORARIOS · 29 NOVIEMBRE 2026
+
+RESULTADOS
+- Compilación de producción: npm run build, aprobada.
+- Suite general: 825 pruebas; 823 aprobadas, 0 fallidas, 2 omitidas.
+- Las dos omitidas son pruebas opcionales preexistentes de inicio móvil y
+  recuperación de conexión; requieren UNOMESA_RUN_BROWSER_TESTS=1.
+- Ejecución enfocada de portapapeles, formulario, interacción y sesión:
+  45 pruebas aprobadas, 0 fallidas, 0 omitidas.
+- Último ajuste de foco/desplazamiento del resumen: 6 pruebas DOM del
+  formulario repetidas y aprobadas; compilación final aprobada.
+- Pegado en PostgreSQL aislado mediante PGlite: 5 pruebas aprobadas,
+  incluidas también en la suite general.
+- Revisión visual con Chromium y datos sintéticos: 390×844, 820×1180 y
+  1440×1000. Sin errores de página ni desbordamiento horizontal del diálogo.
+  En teléfono los botones permanecen visibles y la revisión enfoca el
+  resumen antes de confirmar. No son pruebas en dispositivos físicos.
+
+COBERTURA RELEVANTE
+- Copiar y revisar no escriben datos.
+- Un origen repetido en varios destinos y grupos con distribución relativa.
+- Destinos vacíos y ocupados en la misma acción, conservando IDs existentes.
+- Comparación de valores anteriores/nuevos, comida, color y notas.
+- Origen y destino superpuestos: usa los valores copiados, no los que acaba
+  de escribir, y solo cambia los destinos revisados.
+- Casillas vacías del origen no borran destinos; no-op no crea acción nueva.
+- Límites, empleados inactivos y turnos incompatibles con el área.
+- Las capturas de los destinos se conservan entre revisión y confirmación.
+  Un cambio concurrente rechaza toda la acción sin aplicación parcial.
+- Deshacer restaura lo reemplazado y revierte las casillas recién creadas.
+  Un cambio posterior impide una reversión parcial o que pierda datos.
+- Referencias a otro negocio, área, empleado o turno se rechazan.
+- La copia se conserva al navegar meses/filtros de la misma sesión, y se
+  elimina al cambiar de cuenta o negocio. Una respuesta tardía no la revive.
+- Una acción pendiente no puede reutilizarse tras cambiar de usuario dentro
+  del mismo negocio ni después de cerrar e iniciar sesión con el mismo usuario.
+- Doble confirmación bloqueada; errores no muestran un éxito falso.
+- Copia por fechas conserva vacaciones y permite reemplazos solo al activar
+  la opción y confirmar la revisión. Ajusta duración y destino automáticamente.
+
+ALCANCE Y CONSERVACIÓN
+Trabajo local con datos sintéticos; no se accedió a registros reales para
+modificarlos ni se ejecutaron migraciones en Supabase de producción.
+No se desplegó a Vercel ni se enviaron versiones a las tiendas.
+El ZIP anterior tenía 946 archivos; se conservan todos. Se modificaron 7:
+  components/schedule-copy-dialog.tsx
+  components/schedules-module.tsx
+  components/schedule-grid-tools.tsx
+  components/schedule-grid-tools.css
+  components/use-schedule-undo.ts
+  lib/schedule-copy.ts
+  tests/schedule-undo-client.test.cjs
+Se agregaron el planificador de pegado, un CSS, cinco archivos de pruebas
+y dos documentos. Los SQL existentes, incluidos 72, 73, 74 corregido y 75,
+conservan exactamente su contenido. Sin cambios en dependencias, planes,
+exenciones Advanced ni componentes nativos.
+
+La nueva función requiere desplegar el ZIP en Vercel y cargar la versión web
+actualizada. Utiliza SQL72 ya instalado; no necesita una migración adicional.

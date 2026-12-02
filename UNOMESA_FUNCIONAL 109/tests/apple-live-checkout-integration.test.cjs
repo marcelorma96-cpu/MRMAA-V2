@@ -1,0 +1,1211 @@
+const test = require('node:test');
+const assert = require('node:assert/strict');
+const {randomUUID, generateKeyPairSync, X509Certificate, createHmac} = require('node:crypto');
+const {KJUR} = require('jsrsasign');
+const jwt = require('jsonwebtoken');
+const fs = require('node:fs');
+const path = require('node:path');
+const vm = require('node:vm');
+const ts = require('typescript');
+const {PGlite} = require('@electric-sql/pglite');
+const apple = require('@apple/app-store-server-library');
+const {NextRequest} = require('next/server');
+
+const site = 'https://www.unomesa.com';
+const bundle = 'com.unomesa.app';
+const basic = 'com.unomesa.basic.month';
+const advanced = 'com.unomesa.advanced.branches2.month';
+const live = apple.Environment.PRODUCTION, sandbox = apple.Environment.SANDBOX;
+const migration = fs.readFileSync('76_APPLE_COMPRAS_PRODUCCION_Y_SANDBOX.sql','utf8');
+
+async function install(db, upgrade=true) {
+  await db.exec(`
+    CREATE ROLE anon; CREATE ROLE authenticated; CREATE ROLE service_role;
+    CREATE SCHEMA auth;
+    CREATE FUNCTION auth.uid() RETURNS uuid LANGUAGE sql AS $$SELECT nullif(current_setting('test.uid',true),'')::uuid$$;
+    CREATE FUNCTION v2_is_support_agent() RETURNS boolean LANGUAGE sql AS 'SELECT false';
+    CREATE TABLE auth.users(id uuid PRIMARY KEY,email text,email_confirmed_at timestamptz,is_anonymous boolean DEFAULT false,
+      invited_at timestamptz,raw_app_meta_data jsonb DEFAULT '{}');
+    CREATE TABLE auth.sessions(id uuid PRIMARY KEY,user_id uuid,created_at timestamptz DEFAULT now(),not_after timestamptz);
+    CREATE TABLE auth.identities(user_id uuid,provider text);
+    CREATE TABLE v2_device_sessions(session_id uuid,revoked_at timestamptz,idle_expires_at timestamptz,last_seen_at timestamptz);
+    CREATE TABLE v2_legal_acceptances(user_id uuid,restaurant_id uuid,legal_version text,user_agent text,UNIQUE(user_id,legal_version));
+    CREATE TABLE v2_restaurants(id uuid PRIMARY KEY DEFAULT gen_random_uuid(), owner_id uuid NOT NULL, billing_parent_id uuid,
+      name text,phone text,country text,language text,currency text,trial_started_at timestamptz,
+      billing_enforcement_enabled boolean,billing_exempt_user_id uuid,settings jsonb,
+      access_status text DEFAULT 'trialing', plan_code text DEFAULT 'advanced', billing_cycle text DEFAULT 'month',
+      subscription_status text DEFAULT 'trialing', billing_current_period_end timestamptz,
+      billing_cancel_at_period_end boolean, grace_ends_at timestamptz, trial_ends_at timestamptz DEFAULT now()+interval '10 days',
+      lemon_subscription_id text, lemon_customer_id text, stripe_subscription_id text,export_until timestamptz,deletion_scheduled_at timestamptz);
+    CREATE TABLE v2_members(restaurant_id uuid,user_id uuid,role text,status text,name text,email text);
+    CREATE TABLE v2_payment_accounts(restaurant_id uuid PRIMARY KEY REFERENCES v2_restaurants,
+      owner_id uuid NOT NULL, provider text NOT NULL, mode text NOT NULL CHECK(mode IN ('test','live')),
+      external_subscription_id text,external_customer_id text,plan_code text,billing_cycle text,UNIQUE(provider,mode,external_subscription_id));
+    CREATE TABLE v2_billing_state(restaurant_id uuid PRIMARY KEY,lease_token uuid,lease_until timestamptz,pending_plan_change jsonb);
+    CREATE TABLE v2_branches(restaurant_id uuid,root_id uuid,status text,slot int,deleted_at timestamptz);
+    CREATE TABLE v2_lemon_checkouts(restaurant_id uuid,expires_at timestamptz,subscription_id text);
+    CREATE FUNCTION v2_mfa_session_allowed() RETURNS boolean LANGUAGE sql AS 'SELECT true';
+    CREATE FUNCTION v2_take_rate_limit(p_bucket text,p_subject_hash text,p_limit int,p_window_seconds int)
+      RETURNS boolean LANGUAGE sql AS 'SELECT true';
+    CREATE TABLE v2_creator_identity(user_id uuid);
+    CREATE TABLE v2_demo_access_grants(restaurant_id uuid,owner_id uuid,revoked_at timestamptz);
+    CREATE FUNCTION v2_billing_acquire(p_restaurant uuid) RETURNS jsonb LANGUAGE sql AS $$
+      INSERT INTO v2_billing_state VALUES(p_restaurant, gen_random_uuid(), now() + interval '1 minute')
+      ON CONFLICT(restaurant_id) DO UPDATE SET lease_token=excluded.lease_token,lease_until=excluded.lease_until
+      WHERE v2_billing_state.lease_token IS NULL RETURNING jsonb_build_object('lease_token',lease_token) $$;
+  `);
+  const installed = require('./fixtures/billing-diagnostic-2026-11-28.json').definitions;
+  for (const name of ['v2_is_creator_identity','v2_billing_exempt_before_demo','v2_billing_exempt_single','v2_billing_root','v2_billing_exempt']) await db.exec(installed[name]);
+  const bootstrap = require('./fixtures/billing-bootstrap-functions.json');
+  for (const name of ['v2_session_is_active','v2_google_registration_state','v2_google_start_trial']) await db.exec(bootstrap[name]);
+  await db.exec(fs.readFileSync('64_INGRESO_APPLE.sql','utf8'));
+  const branches = fs.readFileSync('56_MULTISUCURSAL.sql','utf8');
+  await db.exec(branches.match(/create table if not exists public\.v2_branch_entitlements\([\s\S]*?\n\);/i)[0]);
+  await db.exec(branches.match(/create or replace function public\.v2_branch_apply_capacity\([\s\S]*?end \$\$;/i)[0]);
+  const access = require('./fixtures/billing-installed-access.json');
+  for(const name of ['v2_branch_capacity','v2_branch_enabled','v2_billing_can_write_single','v2_trial_access_allowed_single',
+    'v2_billing_can_write','v2_trial_access_allowed','v2_plan_has_schedules','v2_plan_user_limit']) await db.exec(installed[name]);
+  for(const name of ['v2_account_billing_single','v2_account_billing']) await db.exec(access[name]);
+  await db.exec(fs.readFileSync('55_SUSCRIPCIONES_APPLE_GOOGLE.sql','utf8'));
+  if(upgrade) await db.exec(migration);
+}
+
+async function addOwner(db) {
+  const user=randomUUID(), session=randomUUID();
+  // Supabase Auth has already authenticated this Apple login. Every application
+  // restaurant and membership below is provisioned by the actual SQL 64 RPC.
+  await db.query("insert into auth.users(id,email,email_confirmed_at,raw_app_meta_data) values($1,$2,now(),$3)",
+    [user,user+'@example.test',{provider:'apple'}]);
+  await db.query("insert into auth.identities values($1,'apple')",[user]);
+  await db.query('insert into auth.sessions(id,user_id) values($1,$2)',[session,user]);
+  const profile={accepted:true,legal_version:'2026-09-10',full_name:'Review owner',country:'US',language:'en',currency:'USD'};
+  const start = async()=> (await db.query('select v2_apple_start_trial($1,$2,$3) as result',[user,session,profile])).rows[0].result;
+  const {created,restaurant_id:restaurant}=await start();
+  assert.equal(created,true);
+  assert.deepEqual(await start(),{created:false,restaurant_id:restaurant});
+  return {user,restaurant};
+}
+
+function identifier(name) {
+  assert.match(name,/^[a-z_][a-z_0-9]*$/);
+  return '"' + name + '"';
+}
+
+// Adapter for the PostgREST transport. The handlers' row selections and RPCs execute in PostgreSQL.
+function databaseClient(db) {
+  return {
+    auth:{admin:{async getUserById(id) {
+      const {rows}=await db.query('select id,email,email_confirmed_at from auth.users where id=$1',[id]);
+      return {data:{user:rows[0]}};
+    }},async getUser(token) {
+      const {rows} = await db.query('select id,email,email_confirmed_at from auth.users where id=$1',[token]);
+      return {data:{user:rows[0]}};
+    }},
+    async rpc(name,args={}) {
+      const keys = Object.keys(args);
+      const params = keys.map((k,i)=>identifier(k)+' => $'+(i+1)).join(',');
+      try {
+        const {rows} = await db.query('select '+identifier(name)+'('+params+') as data',Object.values(args));
+        return rows[0];
+      } catch (error) {
+        return {data:null,error:{code:error.code,message:error.message}};
+      }
+    },
+    from(table) {
+      let cols = '*', values = [], where = [], changes, insertion, count, order = '', limit = '';
+      const filter = (key,op,val)=>{
+        values.push(val); where.push(identifier(key) + op + '$' + values.length); return query;
+      };
+      const query = {
+        select(fields,options={}) {
+          cols = fields === '*' ? '*' : fields.split(',').map(identifier).join(',');
+          count = options.count; return query;
+        },
+        update(fields){changes=fields;return query;},
+        insert(fields){insertion=fields;return query;},
+        order(key,{ascending=true}){order=' order by '+identifier(key)+(ascending?' asc':' desc');return query;},
+        limit(n){assert.ok(Number.isSafeInteger(n)&&n>0);limit=' limit '+n;return query;},
+        gt:(key,val)=>filter(key,'>',val),gte:(key,val)=>filter(key,'>=',val),
+        or(expression){
+          const match=/^subscription_id\.is\.null,subscription_id\.neq\.(\d+)$/.exec(expression);
+          assert.ok(match,'Unsupported transport filter: '+expression);
+          values.push(match[1]);where.push('(subscription_id is null or subscription_id<>$'+values.length+')');
+          return query;
+        },
+        eq:(key,val)=>filter(key,'=',val),neq:(key,val)=>filter(key,'<>',val),
+        in:(key,val)=>{values.push(val);where.push(identifier(key)+'=any($'+values.length+'::text[])');return query;},
+        async run() {
+          const condition = where.length ? ' where '+where.join(' and ') : '';
+          if(insertion) {
+            const keys=Object.keys(insertion);
+            const columns=keys.map(identifier).join(',');
+            const binds=keys.map((k,i)=>'$'+(i+1)).join(',');
+            await db.query('insert into '+identifier(table)+'('+columns+') values('+binds+')',Object.values(insertion));
+            return {data:null};
+          }
+          if(changes) {
+            const set = Object.keys(changes).map((k,i)=>identifier(k)+'=$'+(values.length+i+1)).join(',');
+            await db.query('update '+identifier(table)+' set '+set+condition,[...values,...Object.values(changes)]);
+            return {data:null};
+          }
+          // PostgREST preserves timestamptz precision when it serializes a row (including checkout epochs).
+          const select='select '+cols+' from '+identifier(table)+condition+order+limit;
+          const {rows}=await db.query('select row_to_json(record) as data from ('+select+') record',values);
+          return {data:rows.map(row=>row.data),...(count ? {count:rows.length} : {})};
+        },
+        async maybeSingle(){const {data}=await query.run();assert.ok(data.length<=1);return {data:data[0]??null};},
+        async single(){const result=await query.maybeSingle();assert.ok(result.data);return result;},
+        then(resolve,reject){return query.run().then(resolve,reject);}
+      };
+      return query;
+    },
+  };
+}
+
+// A new trust root and keys exist only for this test process. The real Apple SDK
+// checks the certificate chain, ES256 signatures, bundle, app ID and environment.
+function certificate(name, issuer, ca, oid) {
+  const {publicKey,privateKey} = generateKeyPairSync('ec', {
+    namedCurve:'P-256', publicKeyEncoding:{format:'pem',type:'spki'}, privateKeyEncoding:{format:'pem',type:'pkcs8'}
+  });
+  const extensions = [{extname:'basicConstraints',cA:ca}];
+  if(oid) extensions.push({extname:oid,extn:'0500'});
+  const pem = new KJUR.asn1.x509.Certificate({
+    version:3, serial:{hex:'01'+randomUUID().replaceAll('-','')}, sigalg:'SHA256withECDSA',
+    issuer:{str:'/CN='+(issuer?.name || name)},subject:{str:'/CN='+name},
+    notbefore:'200101000000Z',notafter:'490101000000Z',sbjpubkey:publicKey,cakey:issuer?.privateKey || privateKey,ext:extensions
+  }).getPEM();
+  return {name,privateKey,raw:new X509Certificate(pem).raw};
+}
+function localStore() {
+  const root=certificate('Synthetic root',null,true);
+  const intermediate=certificate('Intermediate',root,true,'1.2.840.113635.100.6.2.1');
+  const leaf=certificate('Transaction signer',intermediate,false,'1.2.840.113635.100.6.11.1');
+  const x5c=[leaf,intermediate,root].map(cert=>cert.raw.toString('base64'));
+  const signed=payload=>jwt.sign({...payload,signedDate:Date.now()},leaf.privateKey,{algorithm:'ES256',header:{x5c}});
+  const receipts = new Map(), latestTransactions=new Map(), calls=[], failures=new Map();
+  const key=(env,id)=>env+':'+id;
+  function receipt(env,id) {
+    const row=receipts.get(key(env,id));
+    if(!row) throw new apple.APIException(404,4040010,'Transaction id not found');
+    return row;
+  }
+  function transaction(env,id){
+    const row=receipt(env,id);
+    return signed({environment:env,bundleId:bundle,transactionId:id,originalTransactionId:row.originalId,
+      appAccountToken:row.token,productId:row.product,transactionReason:row.reason || 'PURCHASE',purchaseDate:row.started,expiresDate:row.until,type:'Auto-Renewable Subscription',inAppOwnershipType:'PURCHASED'});
+  }
+  class StoreAPI {
+    constructor(_key,_kid,_issuer,bundleId,environment){assert.equal(bundleId,bundle);this.env=environment;}
+    async getTransactionInfo(id){
+      calls.push({where:this.env,id,method:'lookup'});
+      const failure=failures.get(key(this.env,id));if(failure)throw failure;
+      return {signedTransactionInfo:transaction(this.env,id)};
+    }
+    async getAllSubscriptionStatuses(id){
+      calls.push({where:this.env,id,method:'state'});
+      const latest=latestTransactions.get(key(this.env,id)) || id;
+      const row=receipt(this.env,latest);
+      return {data:[{lastTransactions:[{originalTransactionId:id,status:row.status,signedTransactionInfo:transaction(this.env,latest),
+        signedRenewalInfo:signed({environment:this.env,originalTransactionId:id,autoRenewStatus:row.renew,autoRenewProductId:row.next||row.product})}]}]};
+    }
+  }
+  class Verifier extends apple.SignedDataVerifier {
+    constructor(configuredRoots,online,...rest) {
+      assert.ok(configuredRoots.length);assert.equal(online,true);
+      super([root.raw],true,...rest);
+    }
+    async checkOCSPStatus(){ /* This self-issued fixture CA has no online OCSP service. */ }
+  }
+  return {StoreAPI,Verifier,calls,failures,key,
+    issue(env,id,token,product,originalId=id){
+      const row={token,product,originalId,started:Date.now(),until:Date.now()+2*86400000,renew:1,status:apple.Status.ACTIVE};
+      receipts.set(key(env,id),row);return row;
+    },
+    reportLatest(env,id){
+      const row=receipt(env,id);latestTransactions.set(key(env,row.originalId),id);
+    },
+    notice(env,id){
+      return signed({notificationType:'DID_CHANGE_RENEWAL_STATUS',notificationUUID:randomUUID(),version:'2.0',
+        data:{environment:env,appAppleId:101,bundleId:bundle,signedTransactionInfo:transaction(env,id)}});
+    }
+  };
+}
+
+function fixture(db, lemonHTTP) {
+  const store=localStore(), client=databaseClient(db), modules=new Map();
+  const playPurchases=new Map();
+  class LocalPlay {
+    async getClient() {
+      return {request:async({url})=>{
+        const prefix='/applications/com.unomesa.android/purchases/subscriptionsv2/tokens/';
+        const pathname=new URL(url).pathname;
+        if(!pathname.startsWith('/androidpublisher/v3'+prefix))throw new Error('Unexpected Google Play request');
+        const data=playPurchases.get(decodeURIComponent(pathname.split('/').pop()));
+        if(!data)throw new Error('Unknown Google Play purchase');
+        return {data};
+      }};
+    }
+  }
+  const env={NEXT_PUBLIC_SITE_URL:site,NEXT_PUBLIC_SUPABASE_URL:'https://db.example.test',
+    NEXT_PUBLIC_SUPABASE_ANON_KEY:'anon',SUPABASE_SERVICE_ROLE_KEY:'test-only',APPLE_BILLING_ENABLED:'true',APPLE_BILLING_MODE:'live',
+    GOOGLE_PLAY_BILLING_ENABLED:'true',GOOGLE_PLAY_BILLING_MODE:'live',GOOGLE_PLAY_SERVICE_ACCOUNT_JSON:'{}',
+    ...(lemonHTTP ? {LEMON_SQUEEZY_MODE:'live',LEMON_SQUEEZY_API_KEY:'test-only',LEMON_SQUEEZY_STORE_ID:'42',
+      LEMON_SQUEEZY_VARIANT_BASIC_MONTHLY:'91',LEMON_SQUEEZY_WEBHOOK_SECRET:'synthetic-signature-key'} : {}),
+    APPLE_APP_ID:'101',APPLE_PRIVATE_KEY:'test-only',APPLE_KEY_ID:'fixture',APPLE_ISSUER_ID:'fixture'};
+  const stubs={'@supabase/supabase-js':{createClient:()=>client},
+    'google-auth-library':{...require('google-auth-library'),GoogleAuth:LocalPlay},
+    '@apple/app-store-server-library':{...apple,AppStoreServerAPIClient:store.StoreAPI,SignedDataVerifier:store.Verifier}};
+  function load(file) {
+    if(modules.has(file))return modules.get(file);
+    const exports={}; modules.set(file,exports);
+    const code=ts.transpileModule(fs.readFileSync(file,'utf8'),{compilerOptions:{module:ts.ModuleKind.CommonJS,target:ts.ScriptTarget.ES2022}}).outputText;
+    const resolve=id=>stubs[id] || (id.startsWith('.') ? load(path.resolve(path.dirname(file),id+'.ts')) :
+      id.startsWith('@/') ? load(path.resolve(id.slice(2)+'.ts')) : require(id));
+    vm.runInNewContext(code,{exports,require:resolve,process:{env,cwd:process.cwd},Buffer,Date,URL,Error,Request,Response,Headers,
+      TextDecoder,TextEncoder,console,URLSearchParams,AbortSignal,fetch:lemonHTTP},{filename:file});
+    return exports;
+  }
+  function request(endpoint,body,user) {
+    return new NextRequest(site+endpoint,{method:'POST',headers:{'content-type':'application/json',origin:site,
+      ...(user?{authorization:'Bearer '+user}:{})},body:JSON.stringify(body)});
+  }
+  const storeAction=load(path.resolve('app/api/billing/store/route.ts')).POST;
+  const storeWebhook=load(path.resolve('app/api/billing/apple/route.ts')).POST;
+  const refreshRoute=load(path.resolve('app/api/billing/refresh/route.ts')).POST;
+  const webRoute=load(path.resolve('app/api/billing/checkout/route.ts')).POST;
+  const webHook=load(path.resolve('app/api/billing/webhook/route.ts')).POST;
+  async function result(route,req){const res=await route(req);return {status:res.status,body:await res.json()};}
+  return {store,env,playPurchases,
+    checkout(owner,action,details={}){
+      return result(storeAction,request('/api/billing/store',{provider:'apple',plan:'basic',cycle:'month',branches:1,
+        restaurant_id:owner.restaurant,action,...details},owner.user));
+    },
+    webNotify(event){
+      const raw=JSON.stringify(event);
+      const signature=createHmac('sha256',env.LEMON_SQUEEZY_WEBHOOK_SECRET).update(raw).digest('hex');
+      const req=new NextRequest(site+'/api/billing/webhook',{method:'POST',headers:{'content-type':'application/json','x-signature':signature},body:raw});
+      return result(webHook,req);
+    },
+    webCheckout(owner){
+      return result(webRoute,request('/api/billing/checkout',{restaurant_id:owner.restaurant,plan:'basic',interval:'month',branches:1,language:'en'},owner.user));
+    },
+    notify(payload){return result(storeWebhook,request('/api/billing/apple',{signedPayload:payload}));},
+    refresh(owner){return result(refreshRoute,request('/api/billing/refresh',{restaurant_id:owner.restaurant},owner.user));}
+  };
+}
+
+function ok(response) {
+  assert.equal(response.status,200,JSON.stringify(response.body));
+  return response.body;
+}
+async function snapshot(db,owner) {
+  const one=async(sql)=>(await db.query(sql,[owner.restaurant])).rows[0] || null;
+  return {
+    restaurant:await one('select * from v2_restaurants where id=$1'),
+    account:await one('select * from v2_payment_accounts where restaurant_id=$1'),
+    entitlement:await one('select * from v2_branch_entitlements where restaurant_id=$1'),
+    effectiveCapacity:(await one('select v2_branch_capacity($1) as capacity')).capacity
+  };
+}
+async function shadow(db,owner) {
+  return (await db.query('select * from v2_apple_sandbox_accounts where restaurant_id=$1',[owner.restaurant])).rows[0]||null;
+}
+const notify=(app,env,id)=>app.notify(app.store.notice(env,id));
+
+test('confirmed Intermediate → Advanced with a distinct transaction ID waits for the current status and restores without rolling back',async t=>{
+  const db=new PGlite();t.after(()=>db.close());
+  await install(db);
+  const app=fixture(db);
+  for(const environment of [sandbox,live]){
+    const owner=await addOwner(db),initial=await snapshot(db,owner);
+    const intermediatePlan='com.unomesa.intermediate.month', advancedPlan='com.unomesa.advanced.month';
+    const prepared=ok(await app.checkout(owner,'prepare',{plan:'intermediate'}));
+    const first=app.store.issue(environment,'8101',prepared.accountToken.toUpperCase(),intermediatePlan);
+    first.started=Date.now()-60000;
+    const firstResult=ok(await app.checkout(owner,'verify',{reference:'8101',attempt:prepared.attempt}));
+    assert.equal(firstResult.status,'active');assert.equal(firstResult.plan,'intermediate');
+    const upgrade=ok(await app.checkout(owner,'prepare',{plan:'advanced',reference:'8101'}));
+    assert.equal(upgrade.replacement,'8101');
+    app.store.issue(environment,'8102',prepared.accountToken,advancedPlan,'8101');
+    const waiting=await app.checkout(owner,'verify',{reference:'8102',attempt:upgrade.attempt});
+    assert.equal(waiting.status,503);assert.equal(waiting.body.code,'STORE_APPLE_SYNC_PENDING');
+    const currentPlan=async()=>environment===sandbox?(await shadow(db,owner)).plan_code:(await snapshot(db,owner)).restaurant.plan_code;
+    assert.equal(await currentPlan(),'intermediate');
+    app.store.reportLatest(environment,'8102');
+    for(const reference of ['8102','8102','8101']){
+      const result=ok(await app.checkout(owner,'verify',{reference}));
+      assert.equal(result.originalTransactionId,'8101');
+      assert.equal(result.plan,'advanced');assert.equal(result.status,'active');
+      assert.equal(await currentPlan(),'advanced');
+    }
+    const {rows}=await db.query("select mode,external_id from v2_store_purchases where restaurant_id=$1",[owner.restaurant]);
+    assert.deepEqual(rows,[{mode:environment===sandbox?'test':'live',external_id:'8101'}]);
+    if(environment===sandbox)assert.deepEqual(await snapshot(db,owner),initial);
+    else assert.equal((await snapshot(db,owner)).restaurant.subscription_status,'active');
+  }
+});
+
+test('a missing identity, a foreign token, a previously claimed original and overlapping subscriptions have distinct diagnostics',async t=>{
+  const db=new PGlite();t.after(()=>db.close());
+  await install(db);
+  const app=fixture(db),owner=await addOwner(db),other=await addOwner(db),newOwner=await addOwner(db);
+  const {accountToken}=ok(await app.checkout(owner,'prepare'));
+  const otherToken=ok(await app.checkout(other,'prepare')).accountToken;
+  const first=app.store.issue(sandbox,'8201',accountToken,basic);
+  ok(await app.checkout(owner,'verify',{reference:'8201'}));
+  async function expectConflict(who,reference,code,support){
+    const result=await app.checkout(who,'verify',{reference});
+    assert.equal(result.status,409);assert.equal(result.body.code,code);assert.ok(result.body.error.includes(support),result.body.error);
+  }
+  await expectConflict(newOwner,'8201','STORE_APPLE_IDENTITY','UM-AP-IDENTITY');
+  await expectConflict(other,'8201','STORE_ACCOUNT_MISMATCH','UM-AP-TOKEN');
+  app.store.issue(sandbox,'8202',accountToken,advanced);
+  await expectConflict(owner,'8202','STORE_APPLE_MULTIPLE_ACTIVE','UM-AP-OVERLAP');
+  // Even if Apple now signs the other restaurant's token, the original already has an owner.
+  const changed=app.store.issue(sandbox,'8203',otherToken,advanced,'8201');
+  changed.started=first.started+1000;
+  app.store.reportLatest(sandbox,'8203');
+  await expectConflict(other,'8203','STORE_ACCOUNT_MISMATCH','UM-AP-CLAIM-TEST');
+  const passive=await app.checkout(other,'status',{reference:'8203'});
+  assert.equal(passive.status,409);
+  assert.match(passive.body.error,/\bUM-AP-CLAIM-TEST$/);
+  // A different, still-unclaimed chain cannot be claimed by presenting the old owner's
+  // exact transaction just because the latest signed state now names this restaurant.
+  const historical=app.store.issue(sandbox,'8204',accountToken,basic);
+  const nowOwned=app.store.issue(sandbox,'8205',otherToken,advanced,'8204');
+  historical.started=nowOwned.started-1000;
+  app.store.reportLatest(sandbox,'8205');
+  const replay=await app.checkout(other,'verify',{reference:'8204'});
+  assert.equal(replay.status,409);assert.equal(replay.body.code,'STORE_ACCOUNT_MISMATCH');
+  assert.equal((await shadow(db,owner)).product_id,basic);
+  assert.equal(await shadow(db,other),null);assert.equal(await shadow(db,newOwner),null);
+  assert.deepEqual((await db.query("select restaurant_id,external_id from v2_store_purchases")).rows,
+    [{restaurant_id:owner.restaurant,external_id:'8201'}]);
+});
+
+test('a historical Apple account-token mismatch can refresh only a previously verified owner of that exact subscription',async t=>{
+  const db=new PGlite();t.after(()=>db.close());
+  await install(db);
+  const app=fixture(db);
+  for(const environment of [sandbox,live]){
+    const owner=await addOwner(db), neighbor=await addOwner(db);
+    const ownerBefore=await snapshot(db,owner), neighborBefore=await snapshot(db,neighbor);
+    const currentToken=ok(await app.checkout(owner,'prepare')).accountToken;
+    const oldToken=ok(await app.checkout(neighbor,'prepare')).accountToken;
+    const oldReference='8501', currentReference='8502';
+    const historical=app.store.issue(environment,oldReference,oldToken,basic);
+    historical.started=Date.now()-3600000;
+    app.store.issue(environment,currentReference,currentToken,basic,oldReference);
+    app.store.reportLatest(environment,currentReference);
+
+    // An older receipt alone cannot create or transfer a subscription.
+    const first=await app.checkout(owner,'verify',{reference:oldReference});
+    assert.equal(first.status,409);
+    assert.ok(first.body.error.includes('UM-AP-CHAIN'));
+    assert.deepEqual(await snapshot(db,owner),ownerBefore);
+
+    // Restoring the current receipt independently establishes the owner.
+    const direct=ok(await app.checkout(owner,'verify',{reference:currentReference}));
+    assert.equal(direct.plan,'basic');
+    assert.equal(direct.status,'active');
+    const overlapping=await app.checkout(owner,'status',{reference:oldReference});
+    assert.equal(overlapping.status,409);
+    historical.until=Date.now()-10000;
+    const fromHistory=ok(await app.checkout(owner,'status',{reference:oldReference}));
+    assert.equal(fromHistory.originalTransactionId,oldReference);
+    assert.equal(fromHistory.status,'active');
+    assert.equal(fromHistory.finishSubmittedTransaction,false);
+    assert.equal(fromHistory.mode,environment===sandbox?'test':'live');
+    if(environment===sandbox)assert.deepEqual(await snapshot(db,owner),ownerBefore);
+    else assert.equal((await snapshot(db,owner)).restaurant.plan_code,'basic');
+
+    // Same store lineage, different logged-in restaurant, including the historical holder.
+    for(const reference of [oldReference,currentReference]){
+      assert.equal((await app.checkout(neighbor,'verify',{reference})).status,409);
+    }
+    assert.equal(await shadow(db,neighbor),null);
+    assert.deepEqual(await snapshot(db,neighbor),neighborBefore);
+  }
+});
+
+test('an expired sandbox receipt redelivered by purchase can be acknowledged before a new subscription, without changing either commercial trial',async t=>{
+  const db=new PGlite();t.after(()=>db.close());
+  await install(db);
+  const app=fixture(db), owner=await addOwner(db), neighbor=await addOwner(db);
+  const ownerBefore=await snapshot(db,owner), neighborBefore=await snapshot(db,neighbor);
+  const first=ok(await app.checkout(owner,'prepare'));
+  const neighborCheckout=ok(await app.checkout(neighbor,'prepare'));
+  const neighborToken=neighborCheckout.accountToken;
+  const reference='8511', renewal='8512';
+  const old=app.store.issue(sandbox,reference,first.accountToken,basic);
+  const latest=app.store.issue(sandbox,renewal,neighborToken,basic,reference);
+  const now=Date.now();
+  old.started=now-7200000;old.until=now-3600000;old.renew=0;old.status=apple.Status.EXPIRED;
+  latest.started=now-3600000;latest.until=now-60000;latest.renew=0;latest.status=apple.Status.EXPIRED;
+  app.store.reportLatest(sandbox,renewal);
+  const passive=ok(await app.checkout(owner,'status',{reference}));
+  assert.equal(passive.verified,false);
+  assert.equal(passive.finishReference,undefined);
+  const wrongRestaurant=await app.checkout(neighbor,'verify',{reference,attempt:neighborCheckout.attempt,resolveExpiredSandbox:true});
+  assert.equal(wrongRestaurant.body.finishReference,undefined);
+  const wrongAttempt=await app.checkout(owner,'verify',{reference,attempt:neighborCheckout.attempt,resolveExpiredSandbox:true});
+  assert.equal(wrongAttempt.body.finishReference,undefined);
+  const replay=ok(await app.checkout(owner,'verify',{reference,attempt:first.attempt,resolveExpiredSandbox:true}));
+  assert.equal(replay.verified,false);
+  assert.equal(replay.reason,'expired_sandbox_transaction');
+  assert.equal(replay.finishReference,reference);
+  assert.deepEqual(await snapshot(db,owner),ownerBefore);
+  assert.deepEqual(await snapshot(db,neighbor),neighborBefore);
+  // A separate explicit checkout now receives a fresh transaction.
+  const next=ok(await app.checkout(owner,'prepare'));
+  app.store.issue(sandbox,'8513',next.accountToken,basic);
+  const paid=ok(await app.checkout(owner,'verify',{reference:'8513',attempt:next.attempt}));
+  assert.equal(paid.status,'active');assert.equal(paid.plan,'basic');assert.equal(paid.mode,'test');
+  assert.equal((await shadow(db,owner)).external_subscription_id,'8513');
+  assert.equal(await shadow(db,neighbor),null);
+  assert.deepEqual(await snapshot(db,owner),ownerBefore);
+  assert.deepEqual(await snapshot(db,neighbor),neighborBefore);
+});
+
+test('two new owners open Apple checkout on the same site and sandbox subscriptions never change either restaurant’s paid access',async t=>{
+  const db=new PGlite(); t.after(()=>db.close());
+  await install(db);
+  const app=fixture(db), first=await addOwner(db), second=await addOwner(db);
+  const beforeFirst=await snapshot(db,first), beforeSecond=await snapshot(db,second);
+  const duplicate=()=>app.checkout(first,'prepare');
+  const prepared=ok(await duplicate()), secondPrepared=ok(await app.checkout(second,'prepare'));
+  assert.notEqual(prepared.accountToken,secondPrepared.accountToken);
+  assert.equal(ok(await duplicate()).accountToken,prepared.accountToken);
+  // A cancelled native payment sheet never submits a transaction. Reopening it
+  // uses the same token without binding the account or granting a plan.
+  assert.deepEqual(await snapshot(db,first),beforeFirst);
+  assert.deepEqual(await snapshot(db,second),beforeSecond);
+  assert.equal(await shadow(db,first),null);
+  assert.equal(app.store.calls.length,0);
+  assert.equal((await app.checkout({...first,user:second.user},'prepare')).status,403);
+  const purchase=app.store.issue(sandbox,'101',prepared.accountToken,advanced);
+  const checkout=ok(await app.checkout(first,'verify',{reference:'101'}));
+  assert.equal(checkout.verified,true);assert.equal(checkout.mode,'test');
+  assert.equal(checkout.productId,advanced);assert.equal(checkout.branches,2);
+  assert.deepEqual(app.store.calls.filter(c=>c.method==='lookup').map(c=>c.where),[live,sandbox]);
+  assert.equal((await shadow(db,first)).capacity,2);
+  const publicStatus=ok(await app.checkout(first,'status'));
+  assert.equal(publicStatus.verified,false);assert.equal(publicStatus.reason,'no_subscription');
+  const storeStatus=ok(await app.checkout(first,'status',{reference:'101'}));
+  assert.equal(storeStatus.mode,'test');assert.equal(storeStatus.productId,advanced);
+  // The native layer provides its current transaction when switching packages.
+  const downgrade=ok(await app.checkout(first,'prepare',{reference:'101'}));
+  assert.equal(downgrade.replacement,'101');assert.equal(downgrade.replacementMode,'deferred');
+  assert.equal((await app.checkout(first,'prepare',{plan:'advanced',branches:2,reference:'101'})).status,409);
+  assert.deepEqual(await snapshot(db,first),beforeFirst);
+  assert.equal((await app.checkout(second,'verify',{reference:'101'})).status,409);
+  assert.equal(await shadow(db,second),null);
+  app.store.issue(sandbox,'102',secondPrepared.accountToken,basic);
+  assert.equal(ok(await app.checkout(second,'verify',{reference:'102'})).mode,'test');
+  const secondShadow=await shadow(db,second);
+  // A downgrade is scheduled until Apple reports that the product actually changed.
+  purchase.next=basic;
+  assert.equal(ok(await notify(app,sandbox,'101')).scheduledProductId,basic);
+  assert.equal((await shadow(db,first)).product_id,advanced);
+  purchase.product=basic;purchase.renew=0;
+  assert.equal(ok(await notify(app,sandbox,'101')).status,'active');
+  const stopped=await shadow(db,first);
+  assert.equal(stopped.cancel_at_period_end,true);assert.equal(stopped.product_id,basic);
+  const restored=ok(await app.checkout(first,'verify',{reference:'101'}));
+  assert.equal(restored.status,'active');assert.equal(restored.mode,'test');
+  purchase.status=apple.Status.EXPIRED;purchase.until=Date.now()-10000;
+  assert.equal(ok(await notify(app,sandbox,'101')).status,'cancelled');
+  assert.equal((await shadow(db,first)).is_ended,true);
+  assert.deepEqual(await shadow(db,second),secondShadow);
+  assert.deepEqual(await snapshot(db,first),beforeFirst);
+  assert.deepEqual(await snapshot(db,second),beforeSecond);
+});
+
+test('after a sandbox purchase the same owner can buy, restore, change plans and cancel a real subscription; late sandbox delivery stays separate',async t=>{
+  const db=new PGlite(); t.after(()=>db.close());
+  await install(db);
+  const app=fixture(db), owner=await addOwner(db), bystander=await addOwner(db);
+  const otherState=await snapshot(db,bystander), initial=await snapshot(db,owner);
+  const {accountToken}=ok(await app.checkout(owner,'prepare'));
+  const free=app.store.issue(sandbox,'201',accountToken,advanced);
+  assert.equal(ok(await app.checkout(owner,'verify',{reference:'201'})).mode,'test');
+  const again=ok(await app.checkout(owner,'prepare',{plan:'basic'}));
+  assert.equal(again.accountToken,accountToken);
+  assert.deepEqual(await snapshot(db,owner),initial);
+  const paid=app.store.issue(live,'202',accountToken,basic);
+  const bought=ok(await app.checkout(owner,'verify',{reference:'202'}));
+  assert.equal(bought.verified,true);assert.equal(bought.mode,'live');
+  let canonical=await snapshot(db,owner);
+  assert.equal(canonical.restaurant.subscription_status,'active');assert.equal(canonical.restaurant.plan_code,'basic');
+  assert.equal(canonical.account.external_subscription_id,'202');assert.equal(canonical.account.mode,'live');
+  assert.equal(canonical.effectiveCapacity,1);
+  assert.equal(ok(await app.checkout(owner,'verify',{reference:'202'})).mode,'live');
+  const change=ok(await app.checkout(owner,'prepare',{plan:'advanced',branches:2,reference:'202'}));
+  assert.equal(change.productId,advanced);assert.equal(change.replacement,'202');assert.equal(change.replacementMode,'immediate');
+  paid.product=advanced;
+  assert.equal(ok(await app.checkout(owner,'verify',{reference:'202'})).branches,2);
+  assert.equal((await snapshot(db,owner)).effectiveCapacity,2);
+  paid.next=basic;
+  assert.equal(ok(await notify(app,live,'202')).scheduledProductId,basic);
+  assert.equal((await snapshot(db,owner)).restaurant.plan_code,'advanced');
+  paid.renew=0;
+  assert.equal(ok(await notify(app,live,'202')).status,'active');
+  const refreshed=ok(await app.refresh(owner));
+  assert.equal(refreshed.mode,'live');assert.equal(refreshed.status,'active');
+  canonical=await snapshot(db,owner);
+  assert.equal(canonical.restaurant.billing_cancel_at_period_end,true);
+  free.product=basic;free.renew=0;free.status=apple.Status.EXPIRED;free.until=Date.now()-3600000;
+  const shadowUpdate=ok(await notify(app,sandbox,'201'));
+  assert.equal(shadowUpdate.mode,'test');
+  assert.equal((await shadow(db,owner)).is_ended,true);
+  assert.deepEqual(await snapshot(db,owner),canonical);
+  paid.status=apple.Status.EXPIRED;paid.until=Date.now()-1000;
+  assert.equal(ok(await notify(app,live,'202')).status,'cancelled');
+  assert.equal((await snapshot(db,owner)).restaurant.subscription_status,'cancelled');
+  const newPaid=app.store.issue(live,'203',accountToken,basic);
+  newPaid.started=paid.until+1;
+  assert.equal(ok(await app.checkout(owner,'verify',{reference:'203'})).verified,true);
+  assert.equal(ok(await notify(app,live,'202')).reason,'superseded');
+  assert.equal(ok(await app.checkout(owner,'verify',{reference:'202'})).reason,'superseded');
+  assert.equal((await snapshot(db,owner)).account.external_subscription_id,'203');
+  assert.equal(ok(await app.checkout(owner,'status')).productId,basic);
+  assert.deepEqual(await snapshot(db,bystander),otherState);
+});
+
+test('TestFlight before the first public release verifies Basic and recovers it on reopening when Apple production returns 401',async t=>{
+  const db=new PGlite(); t.after(()=>db.close());
+  await install(db);
+  const app=fixture(db), owner=await addOwner(db), neighbor=await addOwner(db);
+  const before=await snapshot(db,owner), other=await snapshot(db,neighbor);
+  const prepared=ok(await app.checkout(owner,'prepare'));
+  const reference='8401';
+  app.store.issue(sandbox,reference,prepared.accountToken,basic);
+  app.store.failures.set(app.store.key(live,reference),new apple.APIException(401));
+  for(const action of ['verify','status','verify']){
+    const response=ok(await app.checkout(owner,action,{reference,...(action==='verify'?{attempt:prepared.attempt}:{})}));
+    assert.equal(response.verified,true);
+    assert.equal(response.mode,'test');
+    assert.equal(response.status,'active');
+    assert.equal(response.plan,'basic');
+  }
+  assert.equal((await shadow(db,owner)).product_id,basic);
+  assert.equal((await shadow(db,owner)).external_subscription_id,reference);
+  assert.deepEqual(await snapshot(db,owner),before);
+  ok(await app.checkout(neighbor,'prepare'));
+  assert.equal((await app.checkout(neighbor,'verify',{reference})).status,409);
+  assert.equal(await shadow(db,neighbor),null);
+  assert.deepEqual(await snapshot(db,neighbor),other);
+  // An established, commercially paid plan stays tied to its production source.
+  const real=ok(await app.checkout(owner,'prepare',{plan:'advanced'}));
+  app.store.issue(live,'8402',real.accountToken,'com.unomesa.advanced.month');
+  assert.equal(ok(await app.checkout(owner,'verify',{reference:'8402',attempt:real.attempt})).mode,'live');
+  const paid=await snapshot(db,owner);
+  app.store.calls.length=0;
+  app.store.failures.set(app.store.key(live,'8402'),new apple.APIException(401));
+  assert.ok((await app.refresh(owner)).status>=400);
+  assert.deepEqual(app.store.calls.map(call=>call.where),[live]);
+  assert.deepEqual(await snapshot(db,owner),paid);
+});
+
+test('Apple lookup errors, invalid signatures, another provider and permanent exemptions do not create a store entitlement',async t=>{
+  const db=new PGlite(); t.after(()=>db.close());
+  await install(db);
+  const app=fixture(db), owner=await addOwner(db);
+  const {accountToken}=ok(await app.checkout(owner,'prepare'));
+  app.store.issue(sandbox,'301',accountToken,basic);
+  const original=await snapshot(db,owner);
+  for(const failure of [new Error('temporarily offline'),new apple.APIException(500),new apple.APIException(403),new apple.APIException(429),new apple.APIException(404,4040003)]){
+    app.store.calls.length=0;
+    app.store.failures.set(app.store.key(live,'301'),failure);
+    assert.equal((await app.checkout(owner,'verify',{reference:'301',mode:'test'})).status,503);
+    assert.deepEqual(app.store.calls.map(c=>c.where),[live]);
+    assert.deepEqual(await snapshot(db,owner),original);
+    assert.equal(await shadow(db,owner),null);
+  }
+  app.store.failures.clear();
+  const valid=app.store.notice(sandbox,'301').split('.');
+  valid[1]=Buffer.from(JSON.stringify({...JSON.parse(Buffer.from(valid[1],'base64url')),notificationUUID:randomUUID()})).toString('base64url');
+  assert.ok((await app.notify(valid.join('.'))).status>=400);
+  assert.deepEqual(await snapshot(db,owner),original);assert.equal(await shadow(db,owner),null);
+  for(const type of ['creator','demo']){
+    const protectedOwner=await addOwner(db);
+    if(type==='creator'){
+      await db.query('insert into v2_creator_identity values($1)',[protectedOwner.user]);
+      await db.query('update v2_restaurants set billing_exempt_user_id=owner_id where id=$1',[protectedOwner.restaurant]);
+    }else{
+      await db.query('insert into v2_demo_access_grants(restaurant_id,owner_id) values($1,$2)',[protectedOwner.restaurant,protectedOwner.user]);
+    }
+    const before=await snapshot(db,protectedOwner);
+    assert.equal(before.effectiveCapacity,10000);
+    assert.ok((await app.checkout(protectedOwner,'prepare')).status>=400);
+    assert.deepEqual(await snapshot(db,protectedOwner),before);
+    assert.equal(await shadow(db,protectedOwner),null);
+  }
+  const play=await addOwner(db);
+  await db.query("insert into v2_payment_accounts(restaurant_id,owner_id,provider,mode,external_subscription_id) values($1,$2,'google_play','live','existing-play')",[play.restaurant,play.user]);
+  const beforePlay=await snapshot(db,play);
+  assert.ok((await app.checkout(play,'prepare')).status>=400);
+  assert.deepEqual(await snapshot(db,play),beforePlay);
+});
+
+async function paidBeforeUpgrade(db,owner,mode,reference,capacity=2) {
+  const result=await db.query('select v2_billing_acquire($1) as state',[owner.restaurant]);
+  const lease=result.rows[0].state.lease_token;
+  const bind=await db.query("select v2_store_prepare($1,$2,'apple',$3,$4) as token",[owner.restaurant,owner.user,mode,lease]);
+  const product=capacity===1?basic:advanced;
+  const billed=await db.query("select v2_store_apply($1,$2,'apple',$3,$4,$4,$5,$6,'month',true,now()+interval '2 days',false,false,false) as ok",
+    [owner.restaurant,lease,mode,reference,product,capacity===1?'basic':'advanced']);
+  assert.equal(billed.rows[0].ok,true);
+  await db.query("select v2_branch_apply_capacity($1,$2,'apple',$3,$4)",[owner.restaurant,lease,reference,capacity]);
+  await db.query('update v2_billing_state set lease_token=null,lease_until=null where restaurant_id=$1 and lease_token=$2',[owner.restaurant,lease]);
+  return bind.rows[0].token;
+}
+
+test('the migration can be applied twice to existing records; legacy sandbox reads fall back to the original trial until a real purchase',async t=>{
+  const db=new PGlite();t.after(()=>db.close());await install(db,false);
+  const legacy=await addOwner(db), openTrial=await addOwner(db), commercial=await addOwner(db), trial=await addOwner(db);
+  const creator=await addOwner(db), demo=await addOwner(db), paidViaPlay=await addOwner(db);
+  await db.query("update v2_restaurants set trial_ends_at=now()-interval '1 day' where id=$1",[legacy.restaurant]);
+  // Use the old store RPCs for the historical rows and the installed exemption functions for the two permanent accounts.
+  const legacyToken=await paidBeforeUpgrade(db,legacy,'test','401');
+  await paidBeforeUpgrade(db,openTrial,'test','402');
+  await paidBeforeUpgrade(db,commercial,'live','403');
+  await db.query('insert into v2_creator_identity values($1)',[creator.user]);
+  await db.query('update v2_restaurants set billing_exempt_user_id=owner_id,trial_ends_at=null where id=$1',[creator.restaurant]);
+  await db.query('insert into v2_demo_access_grants(restaurant_id,owner_id) values($1,$2)',[demo.restaurant,demo.user]);
+  await db.query('update v2_restaurants set trial_ends_at=null where id=$1',[demo.restaurant]);
+  await db.query("insert into v2_payment_accounts(restaurant_id,owner_id,provider,mode,external_subscription_id) values($1,$2,'google_play','live','existing-google')",[paidViaPlay.restaurant,paidViaPlay.user]);
+  const stable=[commercial,trial,creator,demo,paidViaPlay];
+  async function projection(owner) {
+    await db.query("select set_config('test.uid',$1,false)",[owner.user]);
+    const sql='select v2_account_billing($1) as account,v2_billing_source($1) as source,v2_billing_can_write($1) as writable,v2_branch_capacity($1) as capacity';
+    return (await db.query(sql,[owner.restaurant])).rows[0];
+  }
+  const baseline=new Map();
+  for(const owner of stable)baseline.set(owner.restaurant,await projection(owner));
+  const before=await projection(legacy);
+  assert.equal(before.writable,true);assert.equal(before.capacity,2);
+  assert.equal(before.account.subscription_status,'active');assert.equal(before.source.mode,'test');
+  const tables=(await db.query("select schemaname,tablename from pg_tables where schemaname in ('public','auth') order by 1,2")).rows;
+  async function rowsBeforeMigration(){
+    const all={};
+    for(const {schemaname,tablename} of tables) {
+      const table=identifier(schemaname)+'.'+identifier(tablename);
+      all[table]=(await db.query('select to_jsonb(row)::text as data from '+table+' row order by 1')).rows.map(r=>r.data);
+    }
+    return all;
+  }
+  const all=await rowsBeforeMigration();
+  const oldBinding=(await snapshot(db,legacy)).account;
+  for(let i=0;i<2;i++){
+    await db.exec(migration);
+    assert.deepEqual(await rowsBeforeMigration(),all);
+    for(const owner of stable)assert.deepEqual(await projection(owner),baseline.get(owner.restaurant));
+  }
+  assert.equal((await projection(creator)).account.trial_exempt,true);
+  assert.equal((await projection(demo)).account.trial_exempt,true);
+  const expired=await projection(legacy);
+  assert.equal(expired.account.subscription_status,'trialing');assert.equal(expired.account.billing_current_period_end,null);
+  assert.equal(expired.account.trial_ends_at,before.account.trial_ends_at);
+  assert.equal(expired.writable,false);assert.equal(expired.capacity,1);
+  assert.equal(expired.source.provider,null);assert.equal(expired.source.can_checkout,true);
+  const activeTrial=await projection(openTrial);
+  assert.equal(activeTrial.account.subscription_status,'trialing');assert.equal(activeTrial.writable,true);assert.equal(activeTrial.capacity,1);
+  await db.query("select set_config('test.uid',$1,false)",[commercial.user]);
+  assert.equal((await db.query('select v2_account_billing($1) as account',[legacy.restaurant])).rows[0].account,null);
+  const app=fixture(db);
+  const prepared=ok(await app.checkout(legacy,'prepare'));assert.equal(prepared.accountToken,legacyToken);
+  const oldSandbox=app.store.issue(sandbox,'401',legacyToken,advanced);
+  assert.equal(ok(await app.checkout(legacy,'verify',{reference:'401'})).mode,'test');
+  assert.equal((await projection(legacy)).writable,false);
+  app.store.issue(live,'404',legacyToken,basic);
+  const purchased=ok(await app.checkout(legacy,'verify',{reference:'404',attempt:prepared.attempt}));
+  assert.equal(purchased.mode,'live');
+  const now=await projection(legacy);
+  assert.equal(now.account.subscription_status,'active');assert.equal(now.writable,true);assert.equal(now.source.mode,'live');
+  assert.equal(now.account.plan_code,'basic');
+  const archived=(await db.query('select payment_account from v2_apple_legacy_test_bindings where restaurant_id=$1',[legacy.restaurant])).rows[0].payment_account;
+  assert.deepEqual(archived,oldBinding);
+  oldSandbox.renew=0;
+  assert.equal(ok(await notify(app,sandbox,'401')).mode,'test');
+  assert.deepEqual(await projection(legacy),now);
+  for(const owner of stable)assert.deepEqual(await projection(owner),baseline.get(owner.restaurant));
+});
+
+test('a competing web or Play checkout respects the temporary Apple sheet hold, its exact cancellation token, expiry and completed verification',async t=>{
+  const db=new PGlite();t.after(()=>db.close());await install(db);
+  const owner=await addOwner(db), second=await addOwner(db);
+  const app=fixture(db);
+  const pin=target=>db.query("insert into v2_payment_accounts(restaurant_id,owner_id,provider,mode) values($1,$2,'lemon_squeezy','live')",[target.restaurant,target.user]);
+  const first=ok(await app.checkout(owner,'prepare')), secondSheet=ok(await app.checkout(owner,'prepare'));
+  assert.notEqual(first.attempt,secondSheet.attempt);
+  assert.equal(ok(await app.checkout(owner,'release_intent',{attempt:first.attempt})).released,false);
+  await assert.rejects(pin(owner),/APPLE_CHECKOUT_PENDING/);
+  assert.equal(ok(await app.checkout(owner,'release_intent',{attempt:secondSheet.attempt})).released,true);
+  await pin(owner);
+  assert.ok((await app.checkout(owner,'prepare')).status>=400);
+  await db.query("insert into v2_lemon_checkouts values($1,now()+interval '10 minutes')",[second.restaurant]);
+  assert.ok((await app.checkout(second,'prepare')).status>=400);
+  await db.query("update v2_lemon_checkouts set expires_at=now()-interval '1 minute' where restaurant_id=$1",[second.restaurant]);
+  const purchase=ok(await app.checkout(second,'prepare'));
+  app.store.issue(sandbox,'501',purchase.accountToken,basic);
+  assert.equal(ok(await app.checkout(second,'verify',{reference:'501',attempt:purchase.attempt})).mode,'test');
+  const hold=await db.query('select released_at from v2_apple_checkout_intents where restaurant_id=$1',[second.restaurant]);
+  assert.ok(hold.rows[0].released_at);
+  // An abandoned attempt expires even if the device vanishes before it can report cancellation.
+  ok(await app.checkout(second,'prepare'));
+  await db.query("update v2_apple_checkout_intents set expires_at=now()-interval '1 minute' where restaurant_id=$1",[second.restaurant]);
+  const lease=(await db.query('select v2_billing_acquire($1) as lease',[second.restaurant])).rows[0].lease.lease_token;
+  const google=await db.query("select v2_store_prepare($1,$2,'google_play','live',$3) as token",[second.restaurant,second.user,lease]);
+  assert.ok(google.rows[0].token);
+});
+
+test('the same restaurant moves Apple → Play → Apple only after each paid period ends',async t=>{
+  const db=new PGlite();
+  t.after(()=>db.close());
+  await install(db);
+  await db.exec(fs.readFileSync('77_FIN_PRUEBA_TRAS_COMPRA_MOVIL.sql','utf8'));
+  for(const file of ['78_CAMBIO_DE_PLATAFORMA_AL_VENCER.sql','79_PRIMER_INTENTO_GOOGLE_PLAY.sql',
+    '80_RECUPERAR_INTENTO_APPLE.sql','81_PAGO_PENDIENTE_GOOGLE_PLAY.sql','82_AVISO_COBRO_APPLE_POSTERIOR.sql']){
+    await db.exec(fs.readFileSync(file,'utf8'));
+  }
+  await db.exec(fs.readFileSync('80_RECUPERAR_INTENTO_APPLE.sql','utf8'));
+  const app=fixture(db);
+  const owner=await addOwner(db), neighbor=await addOwner(db);
+  const untouched=await snapshot(db,neighbor);
+  const prepare=(provider)=>app.checkout(owner,'prepare',{provider});
+  const arm=(provider,reservation)=>app.checkout(owner,'arm_handoff',{
+    provider,switchStartedAt:reservation.switchStartedAt,attempt:reservation.attempt,
+  });
+  const verify=(provider,reference,prepared)=>app.checkout(owner,'verify',{provider,reference,attempt:prepared.attempt});
+  const billingScreen=async()=>{
+    await db.query("select set_config('test.uid',$1,false)",[owner.user]);
+    const {rows}=await db.query('select v2_billing_source($1) as source,v2_account_billing($1) as account',[owner.restaurant]);
+    return rows[0];
+  };
+
+  const first=ok(await prepare('apple'));
+  const original='98501';
+  const applePaid=app.store.issue(live,original,first.accountToken,basic);
+  ok(await verify('apple',original,first));
+  applePaid.renew=0;
+  ok(await notify(app,live,original));
+  assert.ok((await prepare('google_play')).status>=400);
+  assert.equal((await snapshot(db,owner)).account.provider,'apple');
+  const fromAndroid=await billingScreen();
+  assert.equal(fromAndroid.source.provider,'apple');
+  assert.equal(fromAndroid.source.can_switch_provider,false);
+  assert.equal(fromAndroid.account.billing_cancel_at_period_end,true);
+
+  // No end-of-period notification reached UnoMesa. An authenticated refresh on
+  // the destination device obtains the signed status from the original store.
+  applePaid.status=apple.Status.EXPIRED;applePaid.until=Date.now()-60000;
+  assert.equal((await billingScreen()).source.can_switch_provider,false);
+  assert.equal((await snapshot(db,owner)).restaurant.subscription_status,'active');
+  assert.equal(ok(await app.refresh(owner)).status,'cancelled');
+  assert.equal((await billingScreen()).source.can_switch_provider,true);
+  const android=ok(await prepare('google_play'));
+  assert.equal((await billingScreen()).account.can_write,false);
+  ok(await arm('google_play',android));
+  const playRef='qa-cross-store-purchase';
+  const playPaid={subscriptionState:'SUBSCRIPTION_STATE_ACTIVE',startTime:new Date().toISOString(),
+    externalAccountIdentifiers:{obfuscatedExternalAccountId:android.accountToken},
+    acknowledgementState:'ACKNOWLEDGEMENT_STATE_ACKNOWLEDGED',
+    lineItems:[{productId:'unomesa_intermediate',offerDetails:{basePlanId:'monthly'},
+      expiryTime:new Date(Date.now()+86400000).toISOString(),autoRenewingPlan:{autoRenewEnabled:true}}]};
+  app.playPurchases.set(playRef,playPaid);
+  ok(await verify('google_play',playRef,android));
+  const onAndroid=await snapshot(db,owner);
+  assert.equal(onAndroid.account.provider,'google_play');
+  assert.equal(onAndroid.restaurant.plan_code,'intermediate');
+  assert.equal(onAndroid.restaurant.subscription_status,'active');
+  assert.equal((await billingScreen()).source.provider,'google_play');
+  assert.equal((await billingScreen()).source.can_switch_provider,false);
+  assert.ok((await prepare('apple')).status>=400);
+  ok(await notify(app,live,original));
+  assert.deepEqual(await snapshot(db,owner),onAndroid);
+
+  playPaid.subscriptionState='SUBSCRIPTION_STATE_CANCELED';
+  playPaid.lineItems[0].autoRenewingPlan.autoRenewEnabled=false;
+  ok(await app.refresh(owner));
+  assert.ok((await prepare('apple')).status>=400);
+  assert.equal((await snapshot(db,owner)).restaurant.subscription_status,'active');
+  playPaid.subscriptionState='SUBSCRIPTION_STATE_EXPIRED';
+  playPaid.lineItems[0].expiryTime=new Date(Date.now()-1000).toISOString();
+  assert.equal((await billingScreen()).source.can_switch_provider,false);
+  assert.equal(ok(await app.refresh(owner)).status,'cancelled');
+  assert.equal((await billingScreen()).source.can_switch_provider,true);
+  const ios=ok(await prepare('apple'));
+  ok(await arm('apple',ios));
+  // A previously bound TestFlight period looks active in the local shadow. A
+  // closed-app tester can inspect on the web without a device or Apple password.
+  const priorSandbox=app.store.issue(sandbox,'98503',ios.accountToken,basic);
+  priorSandbox.started=Date.now()-3600000;
+  assert.equal(ok(await app.checkout(owner,'status',{reference:'98503'})).status,'active');
+  assert.equal((await shadow(db,owner)).is_ended,false);
+  assert.equal((await app.checkout(owner,'inspect_handoff')).body.code,'STORE_PENDING');
+  priorSandbox.renew=0;priorSandbox.status=apple.Status.EXPIRED;priorSandbox.until=Date.now()-60000;
+  const commercial=await snapshot(db,owner);
+  assert.ok(ok(await app.checkout(owner,'inspect_handoff')).challenge);
+  assert.equal((await shadow(db,owner)).is_ended,true);
+  assert.deepEqual(await snapshot(db,owner),commercial);
+  assert.equal((await billingScreen()).source.can_switch_provider,false); // Inspection alone keeps the hold.
+  const second='98502';
+  app.store.issue(live,second,ios.accountToken,'com.unomesa.advanced.month');
+  ok(await verify('apple',second,ios));
+  const onIOS=await snapshot(db,owner);
+  assert.equal(onIOS.account.provider,'apple');
+  assert.equal(onIOS.restaurant.plan_code,'advanced');
+  assert.equal(onIOS.restaurant.subscription_status,'active');
+  ok(await notify(app,live,original));
+  assert.deepEqual(await snapshot(db,owner),onIOS);
+  assert.deepEqual(await snapshot(db,neighbor),untouched);
+});
+
+test('two overlapping Apple status requests wait for the same restaurant lease and both receive verified state',{timeout:120000},async t=>{
+  const db=new PGlite();t.after(()=>db.close());
+  await install(db);
+  const app=fixture(db), owner=await addOwner(db);
+  const {accountToken}=ok(await app.checkout(owner,'prepare'));
+  const reference='900901';
+  app.store.issue(sandbox,reference,accountToken,basic);
+  let enter, release;
+  const entered=new Promise(resolve=>{enter=resolve;});
+  const held=new Promise(resolve=>{release=resolve;});
+  const lookup=app.store.StoreAPI.prototype.getAllSubscriptionStatuses;
+  let lookups=0, contended=false;
+  app.store.StoreAPI.prototype.getAllSubscriptionStatuses=async function(id){
+    if(++lookups===1){enter();await held;}
+    return lookup.call(this,id);
+  };
+  // Release the first signed status lookup only after the second request has
+  // actually seen the occupied database lease, independently of timing.
+  const query=db.query.bind(db);
+  db.query=async function(sql,...args){
+    const result=await query(sql,...args);
+    if(sql.startsWith('select "v2_billing_acquire"(') && result.rows[0].data===null){
+      contended=true;release();
+    }
+    return result;
+  };
+  const first=app.checkout(owner,'status',{reference});
+  await entered;
+  const second=app.checkout(owner,'status',{reference});
+  const results=await Promise.all([first,second]);
+  assert.equal(contended,true);
+  for(const r of results){const state=ok(r);assert.equal(state.verified,true);assert.equal(state.mode,'test');}
+  assert.equal((await shadow(db,owner)).plan_code,'basic');
+  const {rows}=await db.query("select count(*)::int as n from v2_store_purchases where restaurant_id=$1 and provider='apple' and mode='test'",[owner.restaurant]);
+  assert.equal(rows[0].n,1);
+  assert.equal((await snapshot(db,owner)).restaurant.subscription_status,'trialing');
+});
+
+test('a real-mode Lemon period ends, a legacy iOS sheet never opens, then the owner buys with the chosen provider',async t=>{
+  const db=new PGlite();t.after(()=>db.close());
+  await install(db);
+  await db.exec(`
+    alter table v2_lemon_checkouts add column id uuid default gen_random_uuid(),add column owner_id uuid,
+      add column owner_email text,add column customer_id text,add column store_id text,add column variant_id text,
+      add column plan_code text,add column billing_cycle text,add column branch_quantity int,
+      add column checkout_id text,add column checkout_url text,add column order_id text,add column created_at timestamptz default now();
+    alter table v2_restaurants add column restricted_at timestamptz,add column lemon_updated_at timestamptz;
+    alter table v2_payment_accounts add column provider_updated_at timestamptz;
+    create table v2_billing_events(event_id text primary key, restaurant_id uuid, event_created bigint);
+  `);
+  await db.exec(fs.readFileSync('tests/fixtures/legacy-lemon-rpcs.sql','utf8'));
+  for(const file of ['35_CORREGIR_LEMON_LIVE.sql','77_FIN_PRUEBA_TRAS_COMPRA_MOVIL.sql',
+    '78_CAMBIO_DE_PLATAFORMA_AL_VENCER.sql','79_PRIMER_INTENTO_GOOGLE_PLAY.sql']){
+    await db.exec(fs.readFileSync(file,'utf8'));
+  }
+  const subscriptions=new Map(),webRequests=[];
+  const checkoutURL='https://pay.unomesa.com/checkout/synthetic-basic';
+  const remote=async(url,init)=>{
+    const remoteURL=new URL(url);
+    assert.equal(remoteURL.origin,'https://api.lemonsqueezy.com');
+    const pathname=remoteURL.pathname;
+    const resource=(type,id,attributes)=>({type,id,attributes:{test_mode:false,...attributes}});
+    let data;
+    if(pathname.startsWith('/v1/subscriptions/')){
+      const id=pathname.split('/').pop();
+      assert.equal(init.method,'GET');
+      assert.ok(subscriptions.has(id));
+      data=resource('subscriptions',id,subscriptions.get(id));
+    }else if(pathname==='/v1/variants/91'){
+      data=resource('variants','91',{product_id:37,status:'published'});
+    }else if(pathname==='/v1/products/37'){
+      data=resource('products','37',{store_id:42});
+    }else if(pathname==='/v1/prices'||pathname==='/v1/prices/17'){
+      const price=resource('prices','17',{variant_id:91,category:'subscription',scheme:'standard',unit_price:2500,
+        renewal_interval_unit:'month',renewal_interval_quantity:1});
+      if(pathname.endsWith('/17'))data=price;
+      else {assert.equal(remoteURL.searchParams.get('filter[variant_id]'),'91');data=[price];}
+    }else if(pathname==='/v1/subscription-invoices'){
+      const id=remoteURL.searchParams.get('filter[subscription_id]'), info=subscriptions.get(id);
+      assert.equal(remoteURL.searchParams.get('filter[store_id]'),'42');
+      data=[resource('subscription-invoices','333'+id,{customer_id:info.customer_id,subscription_id:id,store_id:42,
+        currency:'USD',status:'paid',refunded:false,billing_reason:'initial',updated_at:info.updated_at})];
+    }else if(pathname.startsWith('/v1/orders/')){
+      const id=pathname.split('/').pop(), related=[...subscriptions.values()].find(sub=>sub.order_id===id);
+      assert.ok(related);
+      data=resource('orders',id,{customer_id:related.customer_id,store_id:42,status:'paid',updated_at:related.updated_at});
+    }else if(pathname==='/v1/checkouts'){
+      assert.equal(init.method,'POST');
+      const checkout=JSON.parse(init.body).data.attributes;
+      webRequests.push(checkout.checkout_data);
+      data=resource('checkouts','141',{url:checkoutURL,store_id:42,variant_id:91,
+        preview:{currency:'USD',subtotal:2500,discount_total:0}});
+    }else throw new Error('Unexpected billing request: '+pathname);
+    return Response.json({data});
+  };
+  const app=fixture(db,remote);
+  const settleWeb=async(owner)=>{
+    const rid=owner.restaurant, reference=String(80000+webRequests.length), customer=String(90000+webRequests.length);
+    const info=webRequests.at(-1);
+    assert.equal(info.custom.restaurant_id,rid);
+    const stamp=new Date().toISOString();
+    const subscription={test_mode:false,store_id:42,customer_id:customer,variant_id:91,order_id:'1'+reference,user_email:info.email,
+      status:'active',cancelled:false,created_at:stamp,updated_at:stamp,renews_at:new Date(Date.now()+86400000).toISOString(),
+      first_subscription_item:{price_id:17,quantity:1}};
+    subscriptions.set(reference,subscription);
+    const event={meta:{event_name:'subscription_created',custom_data:info.custom},
+      data:{type:'subscriptions',id:reference,attributes:subscription}};
+    assert.equal(ok(await app.webNotify(event)).received,true);
+    const purchased=await snapshot(db,owner);
+    assert.equal(purchased.account.external_subscription_id,reference);
+    assert.equal(purchased.account.provider,'lemon_squeezy');
+    assert.equal(purchased.restaurant.subscription_status,'active');assert.equal(purchased.restaurant.plan_code,'basic');
+    return purchased;
+  };
+  const neighbor=await addOwner(db), untouched=await snapshot(db,neighbor);
+  const destinations=['google_play','apple-sandbox','lemon_squeezy','apple-live','same-lemon'];
+  const cases=[];
+  for(const [index,target] of destinations.entries()){
+    const owner=await addOwner(db), id=String(21000+index), customer=String(23000+index);
+    const email=owner.user+'@example.test';
+    const nextWeek=new Date(Date.now()+7*86400000).toISOString();
+    const lastWeek=new Date(Date.now()-7*86400000).toISOString();
+    const attrs={customer_id:customer,store_id:42,user_email:email,status:'cancelled',cancelled:true,ends_at:nextWeek};
+    subscriptions.set(id,attrs);
+    await db.query(`update v2_restaurants set subscription_status='active',access_status='active',plan_code='intermediate',
+      lemon_subscription_id=$2,lemon_customer_id=$3,billing_cancel_at_period_end=true,billing_current_period_end=$4
+      where id=$1`,[owner.restaurant,id,customer,nextWeek]);
+    await db.query(`insert into v2_payment_accounts(restaurant_id,owner_id,provider,mode,external_subscription_id,external_customer_id,plan_code,billing_cycle)
+      values($1,$2,'lemon_squeezy','live',$3,$4,'intermediate','month')`,[owner.restaurant,owner.user,id,customer]);
+    const legacy=target==='apple-live';
+    if(!legacy) await db.query(`insert into v2_lemon_checkouts(restaurant_id,owner_id,owner_email,subscription_id,customer_id,store_id,expires_at)
+      values($1,$2,$3,$4,$5,'42',now()-interval '8 days')`,[owner.restaurant,owner.user,email,id,customer]);
+    assert.ok((await app.checkout(owner,'prepare')).status>=400,'existing paid time still belongs to Lemon');
+    assert.equal((await snapshot(db,owner)).account.external_subscription_id,id);
+
+    // Reproduce the existing commercial account after its earlier verified terminal Lemon webhook.
+    attrs.status='expired';attrs.ends_at=lastWeek;attrs.updated_at=lastWeek;
+    if(legacy){
+      // Its old checkout is absent and its webhook was missed; status still says active.
+      await db.query("update v2_restaurants set billing_current_period_end=$2 where id=$1",[owner.restaurant,lastWeek]);
+      assert.equal(ok(await app.refresh(owner)).can_checkout,true);
+      assert.equal((await snapshot(db,owner)).restaurant.subscription_status,'cancelled');
+      assert.equal((await db.query("select count(*)::int as n from v2_billing_events where restaurant_id=$1",[owner.restaurant])).rows[0].n,1);
+      assert.equal(ok(await app.refresh(owner)).can_checkout,true);
+      assert.equal((await db.query("select count(*)::int as n from v2_billing_events where restaurant_id=$1",[owner.restaurant])).rows[0].n,1);
+    }else{
+      await db.query("update v2_restaurants set subscription_status='cancelled',billing_current_period_end=$2,access_status='cancelled' where id=$1",[owner.restaurant,lastWeek]);
+      const lease=(await db.query('select v2_billing_acquire($1) as lease',[owner.restaurant])).rows[0].lease.lease_token;
+      await db.query("select v2_billing_mark_lemon_terminal($1,$2,'live',$3,true)",[owner.restaurant,lease,id]);
+      await db.query("update v2_billing_state set lease_token=null,lease_until=null where restaurant_id=$1 and lease_token=$2",[owner.restaurant,lease]);
+    }
+    if(target==='same-lemon'){
+      const before=webRequests.length;
+      assert.equal(ok(await app.webCheckout(owner)).url,checkoutURL);
+      assert.equal(webRequests.length,before+1);
+      assert.equal(webRequests.at(-1).custom.restaurant_id,owner.restaurant);
+      assert.equal((await snapshot(db,owner)).restaurant.subscription_status,'cancelled','an opened web link cannot grant access');
+      await settleWeb(owner);
+      continue;
+    }
+    const original=ok(await app.checkout(owner,'prepare'));
+    ok(await app.checkout(owner,'arm_handoff',original));
+    // Older iOS builds armed this nonce, then stopped in native preflight before StoreKit could sell anything.
+    const prior=(await db.query('select * from v2_billing_source_history where restaurant_id=$1',[owner.restaurant])).rows;
+    assert.equal(prior.length,1);assert.equal(prior[0].external_subscription_id,id);
+    assert.equal((await app.checkout(owner,'prepare',{provider:'google_play'})).body.code,'STORE_PENDING');
+    cases.push({target,owner,id,original,prior,existing:await snapshot(db,owner)});
+  }
+  for(const name of ['80_RECUPERAR_INTENTO_APPLE.sql','81_PAGO_PENDIENTE_GOOGLE_PLAY.sql','82_AVISO_COBRO_APPLE_POSTERIOR.sql']){
+    await db.exec(fs.readFileSync(name,'utf8'));
+  }
+  for(const {target,owner,id,original,prior,existing} of cases){
+    assert.deepEqual(await snapshot(db,owner),existing,'install preserves every account');
+    const source=async()=>{
+      await db.query("select set_config('test.uid',$1,false)",[owner.user]);
+      return (await db.query('select v2_billing_source($1) as source',[owner.restaurant])).rows[0].source;
+    };
+    const oldSource=await source();
+    assert.equal(oldSource.previous_provider,'lemon_squeezy');
+    assert.equal(oldSource.checkout_pending,true);assert.equal(oldSource.payment_pending,false);
+    assert.equal(oldSource.resume_checkout,true);
+    const inspect=ok(await app.checkout(owner,'inspect_handoff'));
+    assert.equal(inspect.accountToken,original.accountToken);
+    assert.ok(inspect.challenge);
+    const evidence=target==='apple-sandbox' ? {evidence:'store_restore'} : {evidence:'owner_checked_history',confirmedHistoryChecked:true};
+    const abandon={challenge:inspect.challenge,confirmedNoPayment:true,references:[],...evidence};
+    assert.ok((await app.checkout({restaurant:owner.restaurant,user:neighbor.user},'abandon_handoff',abandon)).status>=400);
+    assert.ok((await app.checkout(owner,'abandon_handoff',{...abandon,confirmedNoPayment:false})).status>=400);
+    if(target==='apple-sandbox'){
+      const scoped={...abandon,evidence:'store_restore'};
+      const foreignToken=randomUUID();
+      const foreign=app.store.issue(sandbox,'993400',foreignToken,basic);
+      foreign.status=apple.Status.EXPIRED;foreign.until=Date.now()-60000;
+      const unrelated=await app.checkout(owner,'abandon_handoff',{...scoped,references:['993400']});
+      assert.ok(unrelated.status>=400,'a foreign expired receipt cannot verify this restaurant');
+      const current=app.store.issue(sandbox,'993401',original.accountToken,basic);
+      const outstanding=await app.checkout(owner,'abandon_handoff',{...scoped,references:['993401']});
+      assert.equal(outstanding.body.code,'STORE_PENDING','current signed purchase must be restored');
+      // The recovery request must never grant or revoke the plan named by a receipt.
+      assert.equal(await shadow(db,owner),null);
+      current.status=apple.Status.EXPIRED;current.until=Date.now()-60000;
+      abandon.references=['993401'];
+    }
+    assert.equal((await source()).checkout_pending,true);
+    assert.equal(ok(await app.checkout(owner,'abandon_handoff',abandon)).released,true);
+    assert.equal((await source()).can_switch_provider,true);
+    assert.equal((await source()).has_subscription,false);
+    const archive=await db.query('select * from v2_billing_source_history where restaurant_id=$1 and external_subscription_id=$2',[owner.restaurant,id]);
+    assert.deepEqual(archive.rows,prior);
+    if(target==='lemon_squeezy'){
+      const count=webRequests.length;
+      assert.equal(ok(await app.webCheckout(owner)).url,checkoutURL);
+      assert.equal(webRequests.length,count+1);
+      assert.equal(webRequests.at(-1).custom.restaurant_id,owner.restaurant);
+      assert.equal((await snapshot(db,owner)).account.provider,'lemon_squeezy');
+      await settleWeb(owner);
+    }else{
+      const provider=target.startsWith('apple-')?'apple':'google_play';
+      const fresh=ok(await app.checkout(owner,'prepare',{provider}));
+      assert.notEqual(fresh.attempt,original.attempt);
+      ok(await app.checkout(owner,'arm_handoff',{...fresh,provider}));
+      if(provider==='google_play'){
+        const ref='play-after-lemon';
+        app.playPurchases.set(ref,{subscriptionState:'SUBSCRIPTION_STATE_ACTIVE',startTime:new Date().toISOString(),
+          externalAccountIdentifiers:{obfuscatedExternalAccountId:fresh.accountToken},acknowledgementState:'ACKNOWLEDGEMENT_STATE_ACKNOWLEDGED',
+          lineItems:[{productId:'unomesa_basic',offerDetails:{basePlanId:'monthly'},expiryTime:new Date(Date.now()+86400000).toISOString(),autoRenewingPlan:{autoRenewEnabled:true}}]});
+        ok(await app.checkout(owner,'verify',{provider,reference:ref,attempt:fresh.attempt}));
+        const paid=await snapshot(db,owner);
+        assert.equal(paid.restaurant.subscription_status,'active');assert.equal(paid.restaurant.plan_code,'basic');
+        assert.equal(paid.account.provider,'google_play');
+        // A delayed sandbox delivery from the earlier Apple session may never replace a real, paid Play account.
+        app.store.issue(sandbox,'991000',original.accountToken,basic);
+        ok(await notify(app,sandbox,'991000'));
+        assert.deepEqual(await snapshot(db,owner),paid);
+        assert.notEqual((await source()).late_apple_charge,true);
+
+        // An approval may arrive after the restaurant explicitly abandoned the old Apple flow and bought on Play.
+        const lateApple=app.store.issue(live,'991002',original.accountToken,basic);
+        ok(await notify(app,live,'991002'));
+        assert.equal((await source()).late_apple_charge,true);
+        assert.deepEqual(await snapshot(db,owner),paid);
+        const recorded=await db.query("select * from v2_apple_late_charges where original='991002'");
+        assert.equal(recorded.rows.length,1);
+        await assert.rejects(db.query(`insert into v2_store_purchases(provider,mode,external_id,restaurant_id,purchase_reference,product_id,is_ended,verified_until)
+          values('apple','live','991002',$1,'991002',$2,false,now()+interval '1 day')`,[neighbor.restaurant,basic]),/STORE_ALREADY_CLAIMED/);
+        ok(await notify(app,live,'991002'));
+        assert.equal((await source()).late_apple_charge,true);
+        assert.deepEqual((await db.query("select * from v2_apple_late_charges where original='991002'")).rows,recorded.rows);
+        await db.query("select set_config('test.uid',$1,false)",[neighbor.user]);
+        const neighborSource=(await db.query('select v2_billing_source($1) as source',[neighbor.restaurant])).rows[0].source;
+        assert.notEqual(neighborSource?.late_apple_charge,true);
+        await assert.rejects(db.query('select v2_billing_source($1)',[owner.restaurant]),/BILLING_ACCESS/);
+        lateApple.status=apple.Status.EXPIRED;lateApple.until=Date.now()-1000;
+        ok(await notify(app,live,'991002'));
+        assert.notEqual((await source()).late_apple_charge,true);
+        assert.deepEqual(await snapshot(db,owner),paid);
+      }else if(target==='apple-live'){
+        app.store.issue(live,'994000',fresh.accountToken,basic);
+        assert.equal(ok(await app.checkout(owner,'verify',{provider,reference:'994000',attempt:fresh.attempt})).mode,'live');
+        const commercial=await snapshot(db,owner);
+        assert.equal(commercial.restaurant.subscription_status,'active');assert.equal(commercial.restaurant.plan_code,'basic');
+        assert.equal(commercial.account.provider,'apple');assert.equal(commercial.account.external_subscription_id,'994000');
+        assert.equal(await shadow(db,owner),null);
+      }else{
+        app.store.issue(sandbox,'991001',fresh.accountToken,basic);
+        const result=ok(await app.checkout(owner,'verify',{provider,reference:'991001',attempt:fresh.attempt}));
+        assert.equal(result.mode,'test');assert.equal(result.verified,true);
+        assert.equal((await shadow(db,owner)).external_subscription_id,'991001');
+        const actual=await snapshot(db,owner);
+        assert.equal(actual.restaurant.subscription_status,'cancelled');
+        assert.equal(actual.account.external_subscription_id,null);
+        assert.equal((await source()).can_switch_provider,true);
+        ok(await notify(app,sandbox,'991001'));
+        assert.deepEqual(await snapshot(db,owner),actual);
+      }
+    }
+    assert.deepEqual(await snapshot(db,neighbor),untouched);
+    assert.equal((await db.query('select count(*)::int as n from v2_lemon_checkouts where restaurant_id=$1 and subscription_id=$2',[owner.restaurant,id])).rows[0].n,target==='apple-live'?0:1);
+  }
+
+  // Exercise direct re-purchase after expiry and direct mobile-to-web handoffs.
+  for(const [index,[origin,destination]] of [
+    ['apple','apple'],['google_play','google_play'],['apple','web'],['google_play','web']
+  ].entries()){
+    const owner=await addOwner(db);
+    const reserve=(provider)=>app.checkout(owner,'prepare',{provider,firstPlayAttempt:true});
+    const open=async(provider)=>{
+      const p=ok(await reserve(provider));
+      if(p.switchStartedAt) ok(await app.checkout(owner,'arm_handoff',{provider,...p}));
+      return p;
+    };
+    const first=await open(origin);
+    const id=String(997100+index*10);
+    const from=async(provider,reference,offer,sku,originalId=reference)=>{
+      if(provider==='apple') return app.store.issue(live,reference,offer.accountToken,sku,originalId);
+      const data={subscriptionState:'SUBSCRIPTION_STATE_ACTIVE',startTime:new Date().toISOString(),
+        externalAccountIdentifiers:{obfuscatedExternalAccountId:offer.accountToken},
+        acknowledgementState:'ACKNOWLEDGEMENT_STATE_ACKNOWLEDGED',
+        lineItems:[{productId:sku,offerDetails:{basePlanId:'monthly'},expiryTime:new Date(Date.now()+86400000).toISOString(),
+          autoRenewingPlan:{autoRenewEnabled:true}}]};
+      app.playPurchases.set(reference,data);return data;
+    };
+    const current=await from(origin,id,first,origin==='apple'?basic:'unomesa_basic');
+    ok(await app.checkout(owner,'verify',{provider:origin,reference:id,attempt:first.attempt}));
+    assert.equal((await snapshot(db,owner)).restaurant.subscription_status,'active');
+    if(origin==='apple'){
+      current.renew=0;
+      ok(await notify(app,live,id));
+      assert.ok((await app.webCheckout(owner)).status>=400,'a cancelled but paid Apple term still blocks web checkout');
+      current.status=apple.Status.EXPIRED;current.until=Date.now()-60000;
+      ok(await notify(app,live,id));
+    }else{
+      current.subscriptionState='SUBSCRIPTION_STATE_CANCELED';
+      current.lineItems[0].autoRenewingPlan.autoRenewEnabled=false;
+      ok(await app.refresh(owner));
+      assert.ok((await app.webCheckout(owner)).status>=400,'a cancelled but paid Play term still blocks web checkout');
+      current.subscriptionState='SUBSCRIPTION_STATE_EXPIRED';
+      current.lineItems[0].expiryTime=new Date(Date.now()-60000).toISOString();
+      ok(await app.refresh(owner));
+    }
+    assert.equal((await snapshot(db,owner)).restaurant.subscription_status,'cancelled');
+    if(destination==='web'){
+      const before=webRequests.length;
+      assert.equal(ok(await app.webCheckout(owner)).url,checkoutURL);
+      assert.equal(webRequests.length,before+1);
+      const snap=await snapshot(db,owner);
+      assert.equal(snap.account.provider,'lemon_squeezy');
+      assert.equal(snap.restaurant.subscription_status,'cancelled');
+      await settleWeb(owner);
+    }else{
+      const next=await open(origin);
+      const nextId=String(Number(id)+1);
+      await from(origin,nextId,next,origin==='apple'?'com.unomesa.intermediate.month':'unomesa_intermediate',id);
+      if(origin==='apple') app.store.reportLatest(live,nextId);
+      const resumed=ok(await app.checkout(owner,'verify',{provider:origin,reference:nextId,attempt:next.attempt}));
+      assert.equal(resumed.verified,true);
+      const reactivated=await snapshot(db,owner);
+      assert.equal(reactivated.restaurant.subscription_status,'active');
+      assert.equal(reactivated.restaurant.plan_code,'intermediate');
+      assert.equal(reactivated.account.provider,origin);
+      if(origin==='apple')assert.equal(reactivated.account.external_subscription_id,id);
+    }
+    assert.deepEqual(await snapshot(db,neighbor),untouched);
+  }
+
+});
