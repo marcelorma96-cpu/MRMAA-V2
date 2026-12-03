@@ -1,0 +1,933 @@
+{
+  "provenance": {
+    "snapshot_generated_at": "2026-10-29T18:24:43.912494+00:00",
+    "historical_only": true,
+    "description": "Exact policies/triggers and function definitions from historical catalog; contains no business rows. Auth/MFA/support outcomes are synthetic in tests."
+  },
+  "v2_accessible_restaurants": "CREATE OR REPLACE FUNCTION public.v2_accessible_restaurants(p_roles text[], p_schedules boolean DEFAULT false)\n RETURNS SETOF uuid\n LANGUAGE sql\n STABLE SECURITY DEFINER\n SET search_path TO ''\nAS $function$\n select m.restaurant_id from public.v2_members m join public.v2_restaurants r on r.id=m.restaurant_id\n where m.user_id=(select auth.uid()) and m.status='activo'\n and not public.v2_is_support_agent() and lower(btrim(m.role))=any(p_roles) and (select public.v2_mfa_session_allowed())\n and public.v2_trial_access_allowed(r.id)\n and (not p_schedules or r.plan_code in ('intermediate','advanced'))\n union\n select distinct g.restaurant_id from public.v2_support_grants g join public.v2_restaurants r on r.id=g.restaurant_id\n where g.agent_id=auth.uid() and g.revoked_at is null and g.expires_at>now()\n and public.v2_support_role(r.id)=any(p_roles) and public.v2_trial_access_allowed(r.id)\n and (not p_schedules or r.plan_code in ('intermediate','advanced'));\n$function$\n",
+  "v2_guard_tenant_reference": "CREATE OR REPLACE FUNCTION public.v2_guard_tenant_reference()\n RETURNS trigger\n LANGUAGE plpgsql\n SECURITY DEFINER\n SET search_path TO ''\nAS $function$\ndeclare value uuid; rid uuid; parent uuid; i integer; data jsonb:=to_jsonb(new);\nbegin\n if tg_op='UPDATE' then\n  if (data->>'id') is distinct from (to_jsonb(old)->>'id')\n   or (data->>'restaurant_id') is distinct from (to_jsonb(old)->>'restaurant_id') then\n   raise exception 'No se puede cambiar la identidad del registro.' using errcode='23514';\n  end if;\n end if;\n rid:=(data->>'restaurant_id')::uuid;\n if tg_nargs>0 then\n  for i in 0..tg_nargs/2-1 loop\n   value:=nullif(data->>tg_argv[i*2],'')::uuid;\n   if value is null then continue; end if;\n   execute format('select restaurant_id from public.%I where id=$1',tg_argv[i*2+1]) into parent using value;\n   if parent is distinct from rid then\n    raise exception 'El registro relacionado no pertenece a este restaurante.' using errcode='23514';\n   end if;\n  end loop;\n end if;\n return new;\nend $function$\n",
+  "policies": [
+    {
+      "name": "mrmaa_mfa_required",
+      "roles": [
+        "authenticated"
+      ],
+      "table": "v2_areas",
+      "using": "( SELECT v2_mfa_session_allowed() AS v2_mfa_session_allowed)",
+      "schema": "public",
+      "command": "ALL",
+      "permissive": "RESTRICTIVE",
+      "with_check": "( SELECT v2_mfa_session_allowed() AS v2_mfa_session_allowed)"
+    },
+    {
+      "name": "support_insert",
+      "roles": [
+        "authenticated"
+      ],
+      "table": "v2_areas",
+      "using": null,
+      "schema": "public",
+      "command": "INSERT",
+      "permissive": "PERMISSIVE",
+      "with_check": "(v2_support_role(restaurant_id) = 'gerente'::text)"
+    },
+    {
+      "name": "support_update",
+      "roles": [
+        "authenticated"
+      ],
+      "table": "v2_areas",
+      "using": "(v2_support_role(restaurant_id) = 'gerente'::text)",
+      "schema": "public",
+      "command": "UPDATE",
+      "permissive": "PERMISSIVE",
+      "with_check": "(v2_support_role(restaurant_id) = 'gerente'::text)"
+    },
+    {
+      "name": "v2_areas_read",
+      "roles": [
+        "authenticated"
+      ],
+      "table": "v2_areas",
+      "using": "(restaurant_id IN ( SELECT v2_accessible_restaurants(ARRAY['administrador'::text, 'admin'::text, 'gerente'::text, 'operacion'::text, 'lectura'::text]) AS v2_accessible_restaurants))",
+      "schema": "public",
+      "command": "SELECT",
+      "permissive": "PERMISSIVE",
+      "with_check": null
+    },
+    {
+      "name": "v2_areas_write",
+      "roles": [
+        "authenticated"
+      ],
+      "table": "v2_areas",
+      "using": "(restaurant_id IN ( SELECT v2_accessible_restaurants(ARRAY['administrador'::text, 'admin'::text]) AS v2_accessible_restaurants))",
+      "schema": "public",
+      "command": "ALL",
+      "permissive": "PERMISSIVE",
+      "with_check": "(restaurant_id IN ( SELECT v2_accessible_restaurants(ARRAY['administrador'::text, 'admin'::text]) AS v2_accessible_restaurants))"
+    },
+    {
+      "name": "v2_plan_module",
+      "roles": [
+        "authenticated"
+      ],
+      "table": "v2_areas",
+      "using": "(restaurant_id IN ( SELECT v2_accessible_restaurants(ARRAY['administrador'::text, 'admin'::text, 'gerente'::text, 'operacion'::text, 'lectura'::text], true) AS v2_accessible_restaurants))",
+      "schema": "public",
+      "command": "ALL",
+      "permissive": "RESTRICTIVE",
+      "with_check": "(restaurant_id IN ( SELECT v2_accessible_restaurants(ARRAY['administrador'::text, 'admin'::text, 'gerente'::text, 'operacion'::text, 'lectura'::text], true) AS v2_accessible_restaurants))"
+    },
+    {
+      "name": "mrmaa_mfa_required",
+      "roles": [
+        "authenticated"
+      ],
+      "table": "v2_clients",
+      "using": "( SELECT v2_mfa_session_allowed() AS v2_mfa_session_allowed)",
+      "schema": "public",
+      "command": "ALL",
+      "permissive": "RESTRICTIVE",
+      "with_check": "( SELECT v2_mfa_session_allowed() AS v2_mfa_session_allowed)"
+    },
+    {
+      "name": "v2_clients_delete",
+      "roles": [
+        "authenticated"
+      ],
+      "table": "v2_clients",
+      "using": "(restaurant_id IN ( SELECT v2_accessible_restaurants(ARRAY['administrador'::text, 'admin'::text]) AS v2_accessible_restaurants))",
+      "schema": "public",
+      "command": "DELETE",
+      "permissive": "PERMISSIVE",
+      "with_check": null
+    },
+    {
+      "name": "v2_clients_insert",
+      "roles": [
+        "authenticated"
+      ],
+      "table": "v2_clients",
+      "using": null,
+      "schema": "public",
+      "command": "INSERT",
+      "permissive": "PERMISSIVE",
+      "with_check": "(restaurant_id IN ( SELECT v2_accessible_restaurants(ARRAY['administrador'::text, 'admin'::text, 'gerente'::text, 'operacion'::text]) AS v2_accessible_restaurants))"
+    },
+    {
+      "name": "v2_clients_read",
+      "roles": [
+        "authenticated"
+      ],
+      "table": "v2_clients",
+      "using": "(restaurant_id IN ( SELECT v2_accessible_restaurants(ARRAY['administrador'::text, 'admin'::text, 'gerente'::text, 'operacion'::text, 'lectura'::text]) AS v2_accessible_restaurants))",
+      "schema": "public",
+      "command": "SELECT",
+      "permissive": "PERMISSIVE",
+      "with_check": null
+    },
+    {
+      "name": "v2_clients_update",
+      "roles": [
+        "authenticated"
+      ],
+      "table": "v2_clients",
+      "using": "(restaurant_id IN ( SELECT v2_accessible_restaurants(ARRAY['administrador'::text, 'admin'::text, 'gerente'::text, 'operacion'::text]) AS v2_accessible_restaurants))",
+      "schema": "public",
+      "command": "UPDATE",
+      "permissive": "PERMISSIVE",
+      "with_check": "(restaurant_id IN ( SELECT v2_accessible_restaurants(ARRAY['administrador'::text, 'admin'::text, 'gerente'::text, 'operacion'::text]) AS v2_accessible_restaurants))"
+    },
+    {
+      "name": "mrmaa_mfa_required",
+      "roles": [
+        "authenticated"
+      ],
+      "table": "v2_employees",
+      "using": "( SELECT v2_mfa_session_allowed() AS v2_mfa_session_allowed)",
+      "schema": "public",
+      "command": "ALL",
+      "permissive": "RESTRICTIVE",
+      "with_check": "( SELECT v2_mfa_session_allowed() AS v2_mfa_session_allowed)"
+    },
+    {
+      "name": "support_insert",
+      "roles": [
+        "authenticated"
+      ],
+      "table": "v2_employees",
+      "using": null,
+      "schema": "public",
+      "command": "INSERT",
+      "permissive": "PERMISSIVE",
+      "with_check": "(v2_support_role(restaurant_id) = 'gerente'::text)"
+    },
+    {
+      "name": "support_update",
+      "roles": [
+        "authenticated"
+      ],
+      "table": "v2_employees",
+      "using": "(v2_support_role(restaurant_id) = 'gerente'::text)",
+      "schema": "public",
+      "command": "UPDATE",
+      "permissive": "PERMISSIVE",
+      "with_check": "(v2_support_role(restaurant_id) = 'gerente'::text)"
+    },
+    {
+      "name": "v2_employees_read",
+      "roles": [
+        "authenticated"
+      ],
+      "table": "v2_employees",
+      "using": "(restaurant_id IN ( SELECT v2_accessible_restaurants(ARRAY['administrador'::text, 'admin'::text, 'gerente'::text, 'operacion'::text, 'lectura'::text]) AS v2_accessible_restaurants))",
+      "schema": "public",
+      "command": "SELECT",
+      "permissive": "PERMISSIVE",
+      "with_check": null
+    },
+    {
+      "name": "v2_employees_write",
+      "roles": [
+        "authenticated"
+      ],
+      "table": "v2_employees",
+      "using": "(restaurant_id IN ( SELECT v2_accessible_restaurants(ARRAY['administrador'::text, 'admin'::text]) AS v2_accessible_restaurants))",
+      "schema": "public",
+      "command": "ALL",
+      "permissive": "PERMISSIVE",
+      "with_check": "(restaurant_id IN ( SELECT v2_accessible_restaurants(ARRAY['administrador'::text, 'admin'::text]) AS v2_accessible_restaurants))"
+    },
+    {
+      "name": "v2_plan_module",
+      "roles": [
+        "authenticated"
+      ],
+      "table": "v2_employees",
+      "using": "(restaurant_id IN ( SELECT v2_accessible_restaurants(ARRAY['administrador'::text, 'admin'::text, 'gerente'::text, 'operacion'::text, 'lectura'::text], true) AS v2_accessible_restaurants))",
+      "schema": "public",
+      "command": "ALL",
+      "permissive": "RESTRICTIVE",
+      "with_check": "(restaurant_id IN ( SELECT v2_accessible_restaurants(ARRAY['administrador'::text, 'admin'::text, 'gerente'::text, 'operacion'::text, 'lectura'::text], true) AS v2_accessible_restaurants))"
+    },
+    {
+      "name": "mrmaa_mfa_required",
+      "roles": [
+        "authenticated"
+      ],
+      "table": "v2_quote_items",
+      "using": "( SELECT v2_mfa_session_allowed() AS v2_mfa_session_allowed)",
+      "schema": "public",
+      "command": "ALL",
+      "permissive": "RESTRICTIVE",
+      "with_check": "( SELECT v2_mfa_session_allowed() AS v2_mfa_session_allowed)"
+    },
+    {
+      "name": "v2_quote_items_delete",
+      "roles": [
+        "authenticated"
+      ],
+      "table": "v2_quote_items",
+      "using": "(EXISTS ( SELECT 1\n   FROM v2_quotes q\n  WHERE ((q.id = v2_quote_items.quote_id) AND (q.restaurant_id IN ( SELECT v2_accessible_restaurants(ARRAY['administrador'::text, 'admin'::text, 'gerente'::text, 'operacion'::text]) AS v2_accessible_restaurants)))))",
+      "schema": "public",
+      "command": "DELETE",
+      "permissive": "PERMISSIVE",
+      "with_check": null
+    },
+    {
+      "name": "v2_quote_items_insert",
+      "roles": [
+        "authenticated"
+      ],
+      "table": "v2_quote_items",
+      "using": null,
+      "schema": "public",
+      "command": "INSERT",
+      "permissive": "PERMISSIVE",
+      "with_check": "(EXISTS ( SELECT 1\n   FROM v2_quotes q\n  WHERE ((q.id = v2_quote_items.quote_id) AND (q.restaurant_id IN ( SELECT v2_accessible_restaurants(ARRAY['administrador'::text, 'admin'::text, 'gerente'::text, 'operacion'::text]) AS v2_accessible_restaurants)))))"
+    },
+    {
+      "name": "v2_quote_items_read",
+      "roles": [
+        "authenticated"
+      ],
+      "table": "v2_quote_items",
+      "using": "(EXISTS ( SELECT 1\n   FROM v2_quotes q\n  WHERE ((q.id = v2_quote_items.quote_id) AND (q.restaurant_id IN ( SELECT v2_accessible_restaurants(ARRAY['administrador'::text, 'admin'::text, 'gerente'::text, 'operacion'::text, 'lectura'::text]) AS v2_accessible_restaurants)))))",
+      "schema": "public",
+      "command": "SELECT",
+      "permissive": "PERMISSIVE",
+      "with_check": null
+    },
+    {
+      "name": "v2_quote_items_update",
+      "roles": [
+        "authenticated"
+      ],
+      "table": "v2_quote_items",
+      "using": "(EXISTS ( SELECT 1\n   FROM v2_quotes q\n  WHERE ((q.id = v2_quote_items.quote_id) AND (q.restaurant_id IN ( SELECT v2_accessible_restaurants(ARRAY['administrador'::text, 'admin'::text, 'gerente'::text, 'operacion'::text]) AS v2_accessible_restaurants)))))",
+      "schema": "public",
+      "command": "UPDATE",
+      "permissive": "PERMISSIVE",
+      "with_check": "(EXISTS ( SELECT 1\n   FROM v2_quotes q\n  WHERE ((q.id = v2_quote_items.quote_id) AND (q.restaurant_id IN ( SELECT v2_accessible_restaurants(ARRAY['administrador'::text, 'admin'::text, 'gerente'::text, 'operacion'::text]) AS v2_accessible_restaurants)))))"
+    },
+    {
+      "name": "mrmaa_mfa_required",
+      "roles": [
+        "authenticated"
+      ],
+      "table": "v2_quote_products",
+      "using": "( SELECT v2_mfa_session_allowed() AS v2_mfa_session_allowed)",
+      "schema": "public",
+      "command": "ALL",
+      "permissive": "RESTRICTIVE",
+      "with_check": "( SELECT v2_mfa_session_allowed() AS v2_mfa_session_allowed)"
+    },
+    {
+      "name": "v2_products_delete",
+      "roles": [
+        "authenticated"
+      ],
+      "table": "v2_quote_products",
+      "using": "(restaurant_id IN ( SELECT v2_accessible_restaurants(ARRAY['administrador'::text, 'admin'::text]) AS v2_accessible_restaurants))",
+      "schema": "public",
+      "command": "DELETE",
+      "permissive": "PERMISSIVE",
+      "with_check": null
+    },
+    {
+      "name": "v2_products_insert",
+      "roles": [
+        "authenticated"
+      ],
+      "table": "v2_quote_products",
+      "using": null,
+      "schema": "public",
+      "command": "INSERT",
+      "permissive": "PERMISSIVE",
+      "with_check": "(restaurant_id IN ( SELECT v2_accessible_restaurants(ARRAY['administrador'::text, 'admin'::text, 'gerente'::text, 'operacion'::text]) AS v2_accessible_restaurants))"
+    },
+    {
+      "name": "v2_products_read",
+      "roles": [
+        "authenticated"
+      ],
+      "table": "v2_quote_products",
+      "using": "(restaurant_id IN ( SELECT v2_accessible_restaurants(ARRAY['administrador'::text, 'admin'::text, 'gerente'::text, 'operacion'::text, 'lectura'::text]) AS v2_accessible_restaurants))",
+      "schema": "public",
+      "command": "SELECT",
+      "permissive": "PERMISSIVE",
+      "with_check": null
+    },
+    {
+      "name": "v2_products_update",
+      "roles": [
+        "authenticated"
+      ],
+      "table": "v2_quote_products",
+      "using": "(restaurant_id IN ( SELECT v2_accessible_restaurants(ARRAY['administrador'::text, 'admin'::text, 'gerente'::text, 'operacion'::text]) AS v2_accessible_restaurants))",
+      "schema": "public",
+      "command": "UPDATE",
+      "permissive": "PERMISSIVE",
+      "with_check": "(restaurant_id IN ( SELECT v2_accessible_restaurants(ARRAY['administrador'::text, 'admin'::text, 'gerente'::text, 'operacion'::text]) AS v2_accessible_restaurants))"
+    },
+    {
+      "name": "mrmaa_mfa_required",
+      "roles": [
+        "authenticated"
+      ],
+      "table": "v2_quotes",
+      "using": "( SELECT v2_mfa_session_allowed() AS v2_mfa_session_allowed)",
+      "schema": "public",
+      "command": "ALL",
+      "permissive": "RESTRICTIVE",
+      "with_check": "( SELECT v2_mfa_session_allowed() AS v2_mfa_session_allowed)"
+    },
+    {
+      "name": "v2_quotes_delete",
+      "roles": [
+        "authenticated"
+      ],
+      "table": "v2_quotes",
+      "using": "(restaurant_id IN ( SELECT v2_accessible_restaurants(ARRAY['administrador'::text, 'admin'::text]) AS v2_accessible_restaurants))",
+      "schema": "public",
+      "command": "DELETE",
+      "permissive": "PERMISSIVE",
+      "with_check": null
+    },
+    {
+      "name": "v2_quotes_insert",
+      "roles": [
+        "authenticated"
+      ],
+      "table": "v2_quotes",
+      "using": null,
+      "schema": "public",
+      "command": "INSERT",
+      "permissive": "PERMISSIVE",
+      "with_check": "(restaurant_id IN ( SELECT v2_accessible_restaurants(ARRAY['administrador'::text, 'admin'::text, 'gerente'::text, 'operacion'::text]) AS v2_accessible_restaurants))"
+    },
+    {
+      "name": "v2_quotes_read",
+      "roles": [
+        "authenticated"
+      ],
+      "table": "v2_quotes",
+      "using": "(restaurant_id IN ( SELECT v2_accessible_restaurants(ARRAY['administrador'::text, 'admin'::text, 'gerente'::text, 'operacion'::text, 'lectura'::text]) AS v2_accessible_restaurants))",
+      "schema": "public",
+      "command": "SELECT",
+      "permissive": "PERMISSIVE",
+      "with_check": null
+    },
+    {
+      "name": "v2_quotes_update",
+      "roles": [
+        "authenticated"
+      ],
+      "table": "v2_quotes",
+      "using": "(restaurant_id IN ( SELECT v2_accessible_restaurants(ARRAY['administrador'::text, 'admin'::text, 'gerente'::text, 'operacion'::text]) AS v2_accessible_restaurants))",
+      "schema": "public",
+      "command": "UPDATE",
+      "permissive": "PERMISSIVE",
+      "with_check": "(restaurant_id IN ( SELECT v2_accessible_restaurants(ARRAY['administrador'::text, 'admin'::text, 'gerente'::text, 'operacion'::text]) AS v2_accessible_restaurants))"
+    },
+    {
+      "name": "mrmaa_mfa_required",
+      "roles": [
+        "authenticated"
+      ],
+      "table": "v2_reservation_areas",
+      "using": "( SELECT v2_mfa_session_allowed() AS v2_mfa_session_allowed)",
+      "schema": "public",
+      "command": "ALL",
+      "permissive": "RESTRICTIVE",
+      "with_check": "( SELECT v2_mfa_session_allowed() AS v2_mfa_session_allowed)"
+    },
+    {
+      "name": "reservation_areas_delete",
+      "roles": [
+        "authenticated"
+      ],
+      "table": "v2_reservation_areas",
+      "using": "(restaurant_id IN ( SELECT v2_accessible_restaurants(ARRAY['administrador'::text, 'admin'::text]) AS v2_accessible_restaurants))",
+      "schema": "public",
+      "command": "DELETE",
+      "permissive": "PERMISSIVE",
+      "with_check": null
+    },
+    {
+      "name": "reservation_areas_insert",
+      "roles": [
+        "authenticated"
+      ],
+      "table": "v2_reservation_areas",
+      "using": null,
+      "schema": "public",
+      "command": "INSERT",
+      "permissive": "PERMISSIVE",
+      "with_check": "(restaurant_id IN ( SELECT v2_accessible_restaurants(ARRAY['administrador'::text, 'admin'::text, 'gerente'::text, 'operacion'::text]) AS v2_accessible_restaurants))"
+    },
+    {
+      "name": "reservation_areas_read",
+      "roles": [
+        "authenticated"
+      ],
+      "table": "v2_reservation_areas",
+      "using": "(restaurant_id IN ( SELECT v2_accessible_restaurants(ARRAY['administrador'::text, 'admin'::text, 'gerente'::text, 'operacion'::text, 'lectura'::text]) AS v2_accessible_restaurants))",
+      "schema": "public",
+      "command": "SELECT",
+      "permissive": "PERMISSIVE",
+      "with_check": null
+    },
+    {
+      "name": "reservation_areas_update",
+      "roles": [
+        "authenticated"
+      ],
+      "table": "v2_reservation_areas",
+      "using": "(restaurant_id IN ( SELECT v2_accessible_restaurants(ARRAY['administrador'::text, 'admin'::text, 'gerente'::text, 'operacion'::text]) AS v2_accessible_restaurants))",
+      "schema": "public",
+      "command": "UPDATE",
+      "permissive": "PERMISSIVE",
+      "with_check": "(restaurant_id IN ( SELECT v2_accessible_restaurants(ARRAY['administrador'::text, 'admin'::text, 'gerente'::text, 'operacion'::text]) AS v2_accessible_restaurants))"
+    },
+    {
+      "name": "mrmaa_mfa_required",
+      "roles": [
+        "authenticated"
+      ],
+      "table": "v2_reservations",
+      "using": "( SELECT v2_mfa_session_allowed() AS v2_mfa_session_allowed)",
+      "schema": "public",
+      "command": "ALL",
+      "permissive": "RESTRICTIVE",
+      "with_check": "( SELECT v2_mfa_session_allowed() AS v2_mfa_session_allowed)"
+    },
+    {
+      "name": "v2_reservations_delete",
+      "roles": [
+        "authenticated"
+      ],
+      "table": "v2_reservations",
+      "using": "(restaurant_id IN ( SELECT v2_accessible_restaurants(ARRAY['administrador'::text, 'admin'::text]) AS v2_accessible_restaurants))",
+      "schema": "public",
+      "command": "DELETE",
+      "permissive": "PERMISSIVE",
+      "with_check": null
+    },
+    {
+      "name": "v2_reservations_insert",
+      "roles": [
+        "authenticated"
+      ],
+      "table": "v2_reservations",
+      "using": null,
+      "schema": "public",
+      "command": "INSERT",
+      "permissive": "PERMISSIVE",
+      "with_check": "(restaurant_id IN ( SELECT v2_accessible_restaurants(ARRAY['administrador'::text, 'admin'::text, 'gerente'::text, 'operacion'::text]) AS v2_accessible_restaurants))"
+    },
+    {
+      "name": "v2_reservations_read",
+      "roles": [
+        "authenticated"
+      ],
+      "table": "v2_reservations",
+      "using": "(restaurant_id IN ( SELECT v2_accessible_restaurants(ARRAY['administrador'::text, 'admin'::text, 'gerente'::text, 'operacion'::text, 'lectura'::text]) AS v2_accessible_restaurants))",
+      "schema": "public",
+      "command": "SELECT",
+      "permissive": "PERMISSIVE",
+      "with_check": null
+    },
+    {
+      "name": "v2_reservations_update",
+      "roles": [
+        "authenticated"
+      ],
+      "table": "v2_reservations",
+      "using": "(restaurant_id IN ( SELECT v2_accessible_restaurants(ARRAY['administrador'::text, 'admin'::text, 'gerente'::text, 'operacion'::text]) AS v2_accessible_restaurants))",
+      "schema": "public",
+      "command": "UPDATE",
+      "permissive": "PERMISSIVE",
+      "with_check": "(restaurant_id IN ( SELECT v2_accessible_restaurants(ARRAY['administrador'::text, 'admin'::text, 'gerente'::text, 'operacion'::text]) AS v2_accessible_restaurants))"
+    },
+    {
+      "name": "mrmaa_mfa_required",
+      "roles": [
+        "authenticated"
+      ],
+      "table": "v2_schedules",
+      "using": "( SELECT v2_mfa_session_allowed() AS v2_mfa_session_allowed)",
+      "schema": "public",
+      "command": "ALL",
+      "permissive": "RESTRICTIVE",
+      "with_check": "( SELECT v2_mfa_session_allowed() AS v2_mfa_session_allowed)"
+    },
+    {
+      "name": "v2_plan_module",
+      "roles": [
+        "authenticated"
+      ],
+      "table": "v2_schedules",
+      "using": "(restaurant_id IN ( SELECT v2_accessible_restaurants(ARRAY['administrador'::text, 'admin'::text, 'gerente'::text, 'operacion'::text, 'lectura'::text], true) AS v2_accessible_restaurants))",
+      "schema": "public",
+      "command": "ALL",
+      "permissive": "RESTRICTIVE",
+      "with_check": "(restaurant_id IN ( SELECT v2_accessible_restaurants(ARRAY['administrador'::text, 'admin'::text, 'gerente'::text, 'operacion'::text, 'lectura'::text], true) AS v2_accessible_restaurants))"
+    },
+    {
+      "name": "v2_schedules_read",
+      "roles": [
+        "authenticated"
+      ],
+      "table": "v2_schedules",
+      "using": "(restaurant_id IN ( SELECT v2_accessible_restaurants(ARRAY['administrador'::text, 'admin'::text, 'gerente'::text, 'operacion'::text, 'lectura'::text]) AS v2_accessible_restaurants))",
+      "schema": "public",
+      "command": "SELECT",
+      "permissive": "PERMISSIVE",
+      "with_check": null
+    },
+    {
+      "name": "v2_schedules_write",
+      "roles": [
+        "authenticated"
+      ],
+      "table": "v2_schedules",
+      "using": "(restaurant_id IN ( SELECT v2_accessible_restaurants(ARRAY['administrador'::text, 'admin'::text, 'gerente'::text]) AS v2_accessible_restaurants))",
+      "schema": "public",
+      "command": "ALL",
+      "permissive": "PERMISSIVE",
+      "with_check": "(restaurant_id IN ( SELECT v2_accessible_restaurants(ARRAY['administrador'::text, 'admin'::text, 'gerente'::text]) AS v2_accessible_restaurants))"
+    },
+    {
+      "name": "mrmaa_mfa_required",
+      "roles": [
+        "authenticated"
+      ],
+      "table": "v2_shifts",
+      "using": "( SELECT v2_mfa_session_allowed() AS v2_mfa_session_allowed)",
+      "schema": "public",
+      "command": "ALL",
+      "permissive": "RESTRICTIVE",
+      "with_check": "( SELECT v2_mfa_session_allowed() AS v2_mfa_session_allowed)"
+    },
+    {
+      "name": "support_insert",
+      "roles": [
+        "authenticated"
+      ],
+      "table": "v2_shifts",
+      "using": null,
+      "schema": "public",
+      "command": "INSERT",
+      "permissive": "PERMISSIVE",
+      "with_check": "(v2_support_role(restaurant_id) = 'gerente'::text)"
+    },
+    {
+      "name": "support_update",
+      "roles": [
+        "authenticated"
+      ],
+      "table": "v2_shifts",
+      "using": "(v2_support_role(restaurant_id) = 'gerente'::text)",
+      "schema": "public",
+      "command": "UPDATE",
+      "permissive": "PERMISSIVE",
+      "with_check": "(v2_support_role(restaurant_id) = 'gerente'::text)"
+    },
+    {
+      "name": "v2_plan_module",
+      "roles": [
+        "authenticated"
+      ],
+      "table": "v2_shifts",
+      "using": "(restaurant_id IN ( SELECT v2_accessible_restaurants(ARRAY['administrador'::text, 'admin'::text, 'gerente'::text, 'operacion'::text, 'lectura'::text], true) AS v2_accessible_restaurants))",
+      "schema": "public",
+      "command": "ALL",
+      "permissive": "RESTRICTIVE",
+      "with_check": "(restaurant_id IN ( SELECT v2_accessible_restaurants(ARRAY['administrador'::text, 'admin'::text, 'gerente'::text, 'operacion'::text, 'lectura'::text], true) AS v2_accessible_restaurants))"
+    },
+    {
+      "name": "v2_shifts_read",
+      "roles": [
+        "authenticated"
+      ],
+      "table": "v2_shifts",
+      "using": "(restaurant_id IN ( SELECT v2_accessible_restaurants(ARRAY['administrador'::text, 'admin'::text, 'gerente'::text, 'operacion'::text, 'lectura'::text]) AS v2_accessible_restaurants))",
+      "schema": "public",
+      "command": "SELECT",
+      "permissive": "PERMISSIVE",
+      "with_check": null
+    },
+    {
+      "name": "v2_shifts_write",
+      "roles": [
+        "authenticated"
+      ],
+      "table": "v2_shifts",
+      "using": "(restaurant_id IN ( SELECT v2_accessible_restaurants(ARRAY['administrador'::text, 'admin'::text]) AS v2_accessible_restaurants))",
+      "schema": "public",
+      "command": "ALL",
+      "permissive": "PERMISSIVE",
+      "with_check": "(restaurant_id IN ( SELECT v2_accessible_restaurants(ARRAY['administrador'::text, 'admin'::text]) AS v2_accessible_restaurants))"
+    }
+  ],
+  "grants": [
+    {
+      "role": "authenticated",
+      "table": "v2_areas",
+      "schema": "public",
+      "privilege": "DELETE"
+    },
+    {
+      "role": "authenticated",
+      "table": "v2_areas",
+      "schema": "public",
+      "privilege": "INSERT"
+    },
+    {
+      "role": "authenticated",
+      "table": "v2_areas",
+      "schema": "public",
+      "privilege": "SELECT"
+    },
+    {
+      "role": "authenticated",
+      "table": "v2_areas",
+      "schema": "public",
+      "privilege": "UPDATE"
+    },
+    {
+      "role": "authenticated",
+      "table": "v2_clients",
+      "schema": "public",
+      "privilege": "DELETE"
+    },
+    {
+      "role": "authenticated",
+      "table": "v2_clients",
+      "schema": "public",
+      "privilege": "INSERT"
+    },
+    {
+      "role": "authenticated",
+      "table": "v2_clients",
+      "schema": "public",
+      "privilege": "SELECT"
+    },
+    {
+      "role": "authenticated",
+      "table": "v2_clients",
+      "schema": "public",
+      "privilege": "UPDATE"
+    },
+    {
+      "role": "authenticated",
+      "table": "v2_employees",
+      "schema": "public",
+      "privilege": "DELETE"
+    },
+    {
+      "role": "authenticated",
+      "table": "v2_employees",
+      "schema": "public",
+      "privilege": "INSERT"
+    },
+    {
+      "role": "authenticated",
+      "table": "v2_employees",
+      "schema": "public",
+      "privilege": "SELECT"
+    },
+    {
+      "role": "authenticated",
+      "table": "v2_employees",
+      "schema": "public",
+      "privilege": "UPDATE"
+    },
+    {
+      "role": "authenticated",
+      "table": "v2_quote_items",
+      "schema": "public",
+      "privilege": "DELETE"
+    },
+    {
+      "role": "authenticated",
+      "table": "v2_quote_items",
+      "schema": "public",
+      "privilege": "INSERT"
+    },
+    {
+      "role": "authenticated",
+      "table": "v2_quote_items",
+      "schema": "public",
+      "privilege": "SELECT"
+    },
+    {
+      "role": "authenticated",
+      "table": "v2_quote_items",
+      "schema": "public",
+      "privilege": "UPDATE"
+    },
+    {
+      "role": "authenticated",
+      "table": "v2_quote_products",
+      "schema": "public",
+      "privilege": "DELETE"
+    },
+    {
+      "role": "authenticated",
+      "table": "v2_quote_products",
+      "schema": "public",
+      "privilege": "INSERT"
+    },
+    {
+      "role": "authenticated",
+      "table": "v2_quote_products",
+      "schema": "public",
+      "privilege": "SELECT"
+    },
+    {
+      "role": "authenticated",
+      "table": "v2_quote_products",
+      "schema": "public",
+      "privilege": "UPDATE"
+    },
+    {
+      "role": "authenticated",
+      "table": "v2_quotes",
+      "schema": "public",
+      "privilege": "DELETE"
+    },
+    {
+      "role": "authenticated",
+      "table": "v2_quotes",
+      "schema": "public",
+      "privilege": "INSERT"
+    },
+    {
+      "role": "authenticated",
+      "table": "v2_quotes",
+      "schema": "public",
+      "privilege": "SELECT"
+    },
+    {
+      "role": "authenticated",
+      "table": "v2_quotes",
+      "schema": "public",
+      "privilege": "UPDATE"
+    },
+    {
+      "role": "authenticated",
+      "table": "v2_reservation_areas",
+      "schema": "public",
+      "privilege": "DELETE"
+    },
+    {
+      "role": "authenticated",
+      "table": "v2_reservation_areas",
+      "schema": "public",
+      "privilege": "INSERT"
+    },
+    {
+      "role": "authenticated",
+      "table": "v2_reservation_areas",
+      "schema": "public",
+      "privilege": "SELECT"
+    },
+    {
+      "role": "authenticated",
+      "table": "v2_reservation_areas",
+      "schema": "public",
+      "privilege": "UPDATE"
+    },
+    {
+      "role": "authenticated",
+      "table": "v2_reservations",
+      "schema": "public",
+      "privilege": "DELETE"
+    },
+    {
+      "role": "authenticated",
+      "table": "v2_reservations",
+      "schema": "public",
+      "privilege": "INSERT"
+    },
+    {
+      "role": "authenticated",
+      "table": "v2_reservations",
+      "schema": "public",
+      "privilege": "SELECT"
+    },
+    {
+      "role": "authenticated",
+      "table": "v2_reservations",
+      "schema": "public",
+      "privilege": "UPDATE"
+    },
+    {
+      "role": "authenticated",
+      "table": "v2_schedules",
+      "schema": "public",
+      "privilege": "DELETE"
+    },
+    {
+      "role": "authenticated",
+      "table": "v2_schedules",
+      "schema": "public",
+      "privilege": "INSERT"
+    },
+    {
+      "role": "authenticated",
+      "table": "v2_schedules",
+      "schema": "public",
+      "privilege": "SELECT"
+    },
+    {
+      "role": "authenticated",
+      "table": "v2_schedules",
+      "schema": "public",
+      "privilege": "UPDATE"
+    },
+    {
+      "role": "authenticated",
+      "table": "v2_shifts",
+      "schema": "public",
+      "privilege": "DELETE"
+    },
+    {
+      "role": "authenticated",
+      "table": "v2_shifts",
+      "schema": "public",
+      "privilege": "INSERT"
+    },
+    {
+      "role": "authenticated",
+      "table": "v2_shifts",
+      "schema": "public",
+      "privilege": "SELECT"
+    },
+    {
+      "role": "authenticated",
+      "table": "v2_shifts",
+      "schema": "public",
+      "privilege": "UPDATE"
+    }
+  ],
+  "triggers": [
+    {
+      "name": "v2_tenant_reference",
+      "table": "v2_areas",
+      "enabled": "O",
+      "definition": "CREATE TRIGGER v2_tenant_reference BEFORE INSERT OR UPDATE ON public.v2_areas FOR EACH ROW EXECUTE FUNCTION v2_guard_tenant_reference()"
+    },
+    {
+      "name": "v2_tenant_reference",
+      "table": "v2_clients",
+      "enabled": "O",
+      "definition": "CREATE TRIGGER v2_tenant_reference BEFORE INSERT OR UPDATE ON public.v2_clients FOR EACH ROW EXECUTE FUNCTION v2_guard_tenant_reference()"
+    },
+    {
+      "name": "v2_tenant_reference",
+      "table": "v2_employees",
+      "enabled": "O",
+      "definition": "CREATE TRIGGER v2_tenant_reference BEFORE INSERT OR UPDATE ON public.v2_employees FOR EACH ROW EXECUTE FUNCTION v2_guard_tenant_reference('area_id', 'v2_areas')"
+    },
+    {
+      "name": "v2_tenant_reference",
+      "table": "v2_quote_products",
+      "enabled": "O",
+      "definition": "CREATE TRIGGER v2_tenant_reference BEFORE INSERT OR UPDATE ON public.v2_quote_products FOR EACH ROW EXECUTE FUNCTION v2_guard_tenant_reference()"
+    },
+    {
+      "name": "v2_tenant_reference",
+      "table": "v2_quotes",
+      "enabled": "O",
+      "definition": "CREATE TRIGGER v2_tenant_reference BEFORE INSERT OR UPDATE ON public.v2_quotes FOR EACH ROW EXECUTE FUNCTION v2_guard_tenant_reference('client_id', 'v2_clients')"
+    },
+    {
+      "name": "v2_tenant_reference",
+      "table": "v2_reservation_areas",
+      "enabled": "O",
+      "definition": "CREATE TRIGGER v2_tenant_reference BEFORE INSERT OR UPDATE ON public.v2_reservation_areas FOR EACH ROW EXECUTE FUNCTION v2_guard_tenant_reference()"
+    },
+    {
+      "name": "v2_tenant_reference",
+      "table": "v2_reservations",
+      "enabled": "O",
+      "definition": "CREATE TRIGGER v2_tenant_reference BEFORE INSERT OR UPDATE ON public.v2_reservations FOR EACH ROW EXECUTE FUNCTION v2_guard_tenant_reference('client_id', 'v2_clients', 'quote_id', 'v2_quotes')"
+    },
+    {
+      "name": "v2_tenant_reference",
+      "table": "v2_schedules",
+      "enabled": "O",
+      "definition": "CREATE TRIGGER v2_tenant_reference BEFORE INSERT OR UPDATE ON public.v2_schedules FOR EACH ROW EXECUTE FUNCTION v2_guard_tenant_reference('area_id', 'v2_areas', 'employee_id', 'v2_employees', 'shift_id', 'v2_shifts')"
+    },
+    {
+      "name": "v2_tenant_reference",
+      "table": "v2_shifts",
+      "enabled": "O",
+      "definition": "CREATE TRIGGER v2_tenant_reference BEFORE INSERT OR UPDATE ON public.v2_shifts FOR EACH ROW EXECUTE FUNCTION v2_guard_tenant_reference()"
+    }
+  ]
+}
