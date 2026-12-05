@@ -1,0 +1,23 @@
+const test = require('node:test');
+const assert = require('node:assert/strict');
+const {eventEdit, requiredPermissions, eventEditFromError} = require('./helpers/load-ts.cjs')('lib/event-edit-pin.ts');
+const original = {id:'q',client_name:'Ana',client_id:'id-1',deposit:25,payment_method:'Efectivo',event_date:'2026-12-08'};
+const patch = update => eventEdit('v2_quotes',original,{...original,...update},{phone:'555',email:''});
+
+test('existing event edits request only the permissions that changed', () => {
+  assert.deepEqual([...requiredPermissions(patch({client_name:'  Ana ',deposit:'25.00'}))],[]);
+  assert.deepEqual([...requiredPermissions(patch({client_id:'id-2'}))],['client']);
+  const all=patch({client_name:'Rosa',client_id:null,deposit:0,event_date:'2026-12-10'});
+  assert.deepEqual([...requiredPermissions(all)],['client','date','deposit']);
+  assert.equal(all.customer.phone,'555');
+  assert.equal(all.after.payment_method,'');
+  assert.equal(all.after.deposit,0);
+  assert.deepEqual([...requiredPermissions(patch({payment_method:'Tarjeta'}))],['deposit']);
+});
+test('linked edits and legacy name challenges use the same authorization flow', () => {
+  for(const [code,before,after,wanted] of [['UM001','Ana','Rosa','client'],['UM002',{event_date:null},{event_date:'2026-12-10'},'date']]){
+    const result=eventEditFromError({code,details:JSON.stringify({entity:'v2_reservations',id:'r',before,after})});
+    assert.deepEqual([...requiredPermissions(result)],[wanted]);
+  }
+  assert.equal(eventEditFromError({code:'42501',details:'{}'}),null);
+});
