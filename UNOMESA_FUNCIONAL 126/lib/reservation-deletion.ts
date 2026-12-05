@@ -1,0 +1,39 @@
+import type { SupabaseClient } from "@supabase/supabase-js";
+
+export type DeletionDetails = { name: string; reason: string; approval?: { signer: string; pin: string } };
+export type PinSigner = { id: string; name: string; admin: boolean; digits?: 4 | 6 };
+export type PinSettings = { enabled: boolean; signers: PinSigner[] };
+export type PinPrompt = PinSettings & { count: number; deposit: number; admin_required: boolean };
+
+const pinErrors: Record<string, [string, string]> = {
+  need_admin: ["Debe quedar al menos una persona con PIN de administrador para activar o mantener la protección.", "At least one administrator PIN is required to enable or keep protection."],
+  format: ["El PIN debe tener 4 dígitos.", "Enter a 4-digit PIN."],
+  name: ["Escriba el nombre de la persona que autoriza.", "Enter the authorizer’s name."],
+  duplicate_name: ["Ya hay una persona registrada con ese nombre.", "A person with this name is already registered."],
+  duplicate_pin: ["Elija otro PIN personal.", "Choose a different personal PIN."],
+  invalid_pin: ["El PIN es incorrecto para la persona seleccionada.", "Incorrect PIN for the selected person."],
+  locked: ["PIN bloqueado temporalmente. Espere 15 minutos o pida al administrador que lo restablezca.", "This PIN is temporarily locked. Wait 15 minutes or ask an administrator to reset it."],
+  admin_required: ["Esta eliminación requiere el PIN de un administrador. Vuelva a abrir la confirmación.", "An administrator PIN is required. Reopen the confirmation."],
+  refresh: ["La selección o la configuración cambió. Cierre y vuelva a abrir para actualizar.", "The selection or settings changed. Close and reopen to refresh."],
+};
+export function checkPinResult(code: unknown, en: boolean) {
+  if (code === "ok") return;
+  const entry = typeof code === "string" && pinErrors[code] || pinErrors.refresh;
+  throw new Error(entry[en ? 1 : 0]);
+}
+
+export async function deleteReservations(
+  client: SupabaseClient, restaurantId: string, ids: string[], details: DeletionDetails, permanent = false, en = false,
+) {
+  const args = { p_restaurant: restaurantId, p_ids: ids, p_reason: details.reason.trim(), p_permanent: permanent };
+  if (details.approval) {
+    const { data, error } = await client.rpc("v2_delete_reservations_with_pin", {
+      ...args, p_signer: details.approval.signer, p_pin: details.approval.pin,
+    });
+    if (error) throw error;
+    checkPinResult(data, en);
+    return;
+  }
+  const { error } = await client.rpc("v2_delete_reservations_with_reason", { ...args, p_name: details.name.trim() });
+  if (error) throw error;
+}
