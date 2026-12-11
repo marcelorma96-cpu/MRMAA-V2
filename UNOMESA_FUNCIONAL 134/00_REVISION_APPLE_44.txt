@@ -1,0 +1,89 @@
+UNOMESA 1.0 · PREPARACIÓN PARA APP REVIEW
+7 de diciembre de 2026 · Candidato iOS 44 + Vercel 105
+Estado pendiente de pruebas en dispositivos. No se ha publicado ni enviado a Apple.
+
+1. RESPUESTA CORTA PARA ENVIAR AHORA
+
+Hello App Review Team,
+
+We take your Guideline 5.6 concern seriously. We are reviewing UnoMesa’s account permissions, remotely served features and subscription flows before resubmitting. Could you please identify the specific feature or screen that appeared hidden and the steps that led to it? This will help us address your concern directly.
+
+Thank you,
+Marcelo Martinez
+UnoMesa LLC
+
+Conserve el envío actual. App Review → Resolve → Reply to App Review. No pulse Remove ni Cancel Submission. Apple indica que al reenviar comienza otra revisión y se cierra la posibilidad de que contesten el mensaje previo. Si aún se desconoce qué función les preocupa, solicite aclaración antes de reenviar. No hay un plazo garantizado de respuesta.
+
+2. QUÉ CAMBIÓ
+
+• El proyecto iOS 44 parte del 43 y conserva la versión comercial 1.0. Se retiraron el canal de pago web, el navegador para Lemon Squeezy y su retorno de pago. Se bloquean los destinos de cobro externo conocidos antes de la navegación externa genérica. Se mantienen el inicio de sesión de Apple y Google, la impresión, StoreKit y la restauración.
+• El ZIP web 105 parte del 104. El catálogo de venta iOS y la preparación del cobro admiten los 9 productos de la captura. El catálogo Android conserva su rango anterior. Los productos históricos siguen siendo verificables.
+• En iOS, una cuenta web o de otra tienda conserva su proveedor y recibe información de gestión sin enlace directo al pago alternativo. En cuentas elegibles, Ayuda con una compra → Restaurar compras permite recuperar el plan original. Un aviso de conflicto ahora señala esa ruta. Ninguna compra se reasigna a otro restaurante.
+• Configuración → Cuenta permite iniciar una solicitud de eliminación personal autenticada, también desde la pantalla de acceso restringido. La solicitud viaja por el SMTP de UnoMesa al buzón interno support@unomesa.com. Procesamiento manual. El código no borra automáticamente al solicitante, al restaurante ni sus datos. El usuario debe cancelar sus renovaciones por separado. Se conserva la opción de salida inmediata para miembros elegibles.
+• Antes de enviar una pregunta o traducción a OpenAI se solicita permiso explícito. La cancelación debe impedir el envío.
+• Se actualizaron las pruebas que antes exigían mostrar enlaces o mensajes de renovación de otra tienda y se añadieron comprobaciones de aislamiento, catálogo y autenticación. No se modificaron los SQL ni los derechos de los restaurantes.
+• El proyecto continúa mostrando la interfaz alojada en /mobile. Un cambio web puede alterar la experiencia del mismo binario. Mantenga todos los usuarios de iOS en la misma experiencia documentada. Evite introducir funciones nuevas mientras Apple evalúa el producto. Una versión alojada estable tampoco garantiza la aprobación.
+
+3. ANTES DE PUBLICAR
+
+• Compare 105 con la rama real de producción y conserve cambios posteriores al ZIP 104. Cree un Preview de Vercel, o use un entorno aislado con usuarios ficticios. La app iOS apunta a www.unomesa.com/mobile. Un Preview web por sí solo no modifica lo que abre TestFlight. Compruebe los cambios web antes de desplegarlos al dominio que usa la app.
+• No ejecute toda la carpeta SQL. El cambio 104 → 105 no requiere SQL nuevo. Si parte de una versión anterior revise los requisitos del archivo 00_LEER_PRIMERO_UNOMESA.md. No cambie las cuentas permanentes, ni conceda excepciones al revisor. No reutilice los instructivos históricos de pago web en iOS.
+• Confirme APPLE_BILLING_ENABLED=true y APPLE_BILLING_MODE=live para el servidor actual. Verifique claves, ID de aplicación, Paid Apps Agreement, productos, disponibilidad por país y que las notificaciones de Apple de ambos entornos lleguen a /api/billing/apple. Las claves figuran por nombre en Vercel, sus valores no se comprobaron. Nunca pegue claves en las notas. No cambie a test para TestFlight.
+• Antes de activar la solicitud de eliminación, compruebe con una cuenta ficticia que se recibe la solicitud en soporte, se verifica al titular, se procesan la baja, eliminación de datos personales y revocación de acceso de Apple cuando corresponde, y se confirma la conclusión al usuario. La interfaz propone 7 días hábiles. Confirme que su equipo puede cumplirlo o ajuste el texto bilingüe en components/account-deletion-link.tsx antes de publicar. Una aceptación SMTP no garantiza entrega. No se envió una solicitud real en esta auditoría.
+• En Android, Vercel no mostró GOOGLE_PLAY_PUSH_AUDIENCE ni GOOGLE_PLAY_PUSH_SERVICE_ACCOUNT para producción. El código las usa para autenticar avisos de Google Play. Verifique la configuración real del endpoint /api/billing/google-play y de Pub/Sub, incluidos audiencia y correo de la cuenta de servicio, antes de depender de las notificaciones. Esto no demuestra que haya fallado una compra ni explica el rechazo de iOS. No invente los valores.
+• En Mac abra UnoMesa-iOS/UnoMesa.xcodeproj. Compruebe Team, com.unomesa.app y que 44 esté libre. Conserve 1.0. Use un dispositivo para Run. Para distribuir, Product → Archive → Distribute App → App Store Connect y después TestFlight.
+• Los archivos son código fuente. Compare el proyecto firmado con la copia local. No se pudo compilar Swift, firmar ni probar en iPhone en este entorno.
+
+4. PRUEBAS QUE DEBEN PASAR ANTES DE REENVIAR
+
+Use restaurantes de pruebas sin datos reales. Mantenga separados el propietario de prueba y el restaurante de demostración con acceso sin vencimiento. Las transacciones de sandbox pueden modificar los datos operativos del restaurante de prueba que se abra.
+
+[ ] Una instalación limpia con cuenta nueva por Apple y otra con las credenciales de demostración. Acceso sin pantalla en blanco, bucle ni bloqueos de correo o verificación que impidan al revisor entrar. Pruebe iPhone y iPad compatibles.
+[ ] Con propietario ordinario y sin proveedor anterior, Más → Configuración → Suscripción muestra 10 días al inicio de la prueba, precio local de StoreKit, duración, beneficios, términos, privacidad y renovación. Para 1 sucursal compruebe Basic, Intermediate y Advanced tanto mensual como anual. Para 2, 3 y 4, Advanced mensual. Los nueve deben tener precio real de la tienda y abrir la hoja de Apple.
+[ ] Cancele la hoja sin confirmar. Debe conservar la prueba y poder volver a intentar. Si Apple reporta pendiente, verifique sin segundo cobro. Una compra confirmada debe sustituir la prueba por el plan verificado, abrir el restaurante y persistir al reabrir. Pruebe recuperación tras cortar la red y volver.
+[ ] Pruebe cambiar a un nivel mayor y menor. Distinga el plan vigente del programado. Desactive la renovación en Apple y compruebe acceso durante el tiempo pagado. Al vencer debe ofrecer la recontratación solo en el proveedor original para una compra real.
+[ ] Restaure en el restaurante original desde Ayuda con una compra. Otra cuenta no debe poder apropiarse de la transacción. Una compra sandbox no debe crear derechos de pago en producción. Con el mismo restaurante en otro dispositivo verifique por separado la suscripción real y la sesión de prueba. No pida a Apple que limpie su historial.
+[ ] Compruebe una cuenta con compra web y otra de Google en iOS. Sin compra duplicada ni enlaces de cobro externo. Verifique Android y la web por separado antes de publicar cambios comunes, incluidos la compra inicial, cambio, cancelación, vencimiento y renovación.
+[ ] Compruebe la visibilidad de funciones por rol, permisos y plan. Incluya reservas, cotizaciones, anticipos, historial, permisos PIN, horarios y reportes. Verifique que denegar el permiso de IA no envíe texto. Compruebe la baja desde la app sin tener que enviar un correo desde el dispositivo.
+[ ] En App Store Connect verifique URL de privacidad y soporte, EULA o enlace a términos, declaraciones de privacidad y SDK, clasificación por edad, imágenes, precios y descripciones reales. Adjunte un video sin datos privados de los dos recorridos y describa cualquier limitación real. Si no hay dos cuentas accesibles, adapte las notas. No escriba que pasó una prueba pendiente.
+
+5. APP REVIEW INFORMATION · BORRADOR EN INGLÉS PARA DESPUÉS DE VALIDAR
+
+Use como acceso principal un propietario de prueba sin proveedor previo con capacidad de probar las compras. Proporcione el acceso de demostración adicional en los campos privados de revisión, sin datos de clientes, y explique cómo distinguirlos. Verifique que la información siga vigente durante la revisión. Ajuste este texto al despliegue y a las cuentas efectivamente disponibles.
+
+UnoMesa is a restaurant operations app. The iOS client displays a shared hosted interface at www.unomesa.com/mobile. It uses native Sign in with Apple, StoreKit and printing. During the previous review we deployed changes to the shared service. The hosted interface includes synchronized reservation and quote deposits. Changes since the previous submission include PIN permissions for edits to saved events, deletion history and device information, and updates to mobile settings. Please see Settings > Users and access > Configure PINs and the change history in Security.
+
+Feature availability depends on the restaurant plan, permissions and configuration. Owners manage billing. Basic covers reservations, customers and quotes. Intermediate adds staff scheduling. Advanced adds reports. A complimentary restaurant does not require a subscription and cannot initiate a purchase. An ordinary eligible owner can test purchases as follows.
+
+Open More > Settings > Subscription. For one location, choose Monthly or Annual to see Basic, Intermediate and Advanced. Select 2, 3 or 4 locations for the corresponding monthly Advanced package. Select a plan and confirm using Apple's purchase sheet. After verification, check the active plan and open Reservations. Change plan and Cancel subscription open Apple's subscription management. For an existing purchase, use Help with a purchase > Restore purchases in the original restaurant.
+
+The 10-day UnoMesa trial does not charge automatically. Existing subscriptions remain managed by their original provider. Build 44 removes the legacy external checkout bridge. New iOS subscriptions use StoreKit. Sandbox transactions are verified separately from production and do not create a live paid subscription. The test restaurant's operational data can be edited.
+
+Settings > Account lets signed-in users start a personal account deletion request directly. The help assistant and optional translation tools request consent before sending text to OpenAI.
+
+6. REENVÍO
+
+Actualice las notas según la respuesta sobre la regla 5.6. En el envío con Unresolved Issues, abra Edit en iOS App 1.0. Seleccione el nuevo build procesado, guarde y pulse Add for Review. Revise que figuren la app, las nueve suscripciones y UnoMesa Plans. Pulse Resubmit to App Review una vez abordada la observación. No cree productos duplicados.
+
+7. ALCANCE Y RESULTADOS
+
+• Se revisaron las reglas de Apple aplicables a transparencia, funciones remotas, acceso de revisión, compras, privacidad, inicio de sesión y eliminación. No se puede identificar la función exacta que motivó el 5.6 a partir del mensaje recibido.
+• Se revisó el código de iOS 43, la web 104 y archivos anteriores. Se observaron seis despliegues en Vercel después del envío y antes del rechazo. No se confirmó qué versión de la web vio Apple. En Supabase, consulta de solo lectura, no había intentos de primera compra de Apple abiertos dentro de su plazo ni en estado pendiente al consultar. Una fila histórica tenía plazo efectivo vencido. No se identificó al revisor.
+• Compilación local web con Webpack y TypeScript completada. El entorno local tenía Next.js 16.4.3 y dio un aviso de seguridad. Los archivos package.json y package-lock.json del ZIP mantienen Next.js 16.4.6. Confirme la instalación exacta, auditoría de dependencias y build en Preview antes de publicar. No degradar a la versión del entorno local.
+• 329 pruebas automatizadas aprobadas y 5 de navegador sin ejecutar por falta del binario de Chromium. Incluyen simulaciones locales de StoreKit, autenticación, catálogo, sesiones, restauración, estados de cobro y PostgreSQL de prueba. Se usaron respuestas simuladas para correo y tiendas. Las pruebas estáticas de iOS no equivalen a ejecutar el binario. El servidor local respondió 200 en /mobile y las seis páginas de términos, privacidad y baja en ambos idiomas. La ruta de solicitud sin sesión devolvió 401.
+• Para repetir la batería web en una copia de pruebas, desde UNOMESA_FUNCIONAL, con Node 24 y Bash
+  npm ci
+  npm run build
+  node --test --test-concurrency=3 tests/{apple-*,billing-*,paid-mobile-trial-access,store-*,subscription-management,google-resubscribe,app-google-return,native-google,submission44*,google-ads}.test.cjs
+  Instale Playwright y Chromium en un entorno de pruebas separado. Con Playwright disponible para Node y el navegador instalado ejecute
+  UNOMESA_RUN_BROWSER_TESTS=1 node --test tests/apple-purchase-recovery-browser.test.cjs tests/billing-back-layout.test.cjs
+• Desde UnoMesa-iOS en el Mac con Xcode instalado
+  python3 verification/check_apple_preflight.py
+  python3 verification/check_apple_plan_change.py
+
+FUENTES DE APPLE
+https://developer.apple.com/app-store/review/guidelines/
+https://developer.apple.com/help/app-review/after-submitting-for-review/review-status
+https://developer.apple.com/help/app-store-connect/manage-submissions-to-app-review/manage-a-submission-with-unresolved-issues/
+https://developer.apple.com/app-store/subscriptions/
+https://developer.apple.com/support/offering-account-deletion-in-your-app/
