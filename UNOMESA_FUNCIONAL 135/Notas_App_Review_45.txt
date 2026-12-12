@@ -1,0 +1,34 @@
+UnoMesa 1.0 · Build 45
+Texto para App Store Connect
+
+1. Review Notes (inglés, para pegar después de desplegar y comprobar la versión)
+
+UnoMesa helps restaurants manage reservations, customers, quotes, employee schedules and reports. The iOS client opens our shared hosted interface at https://www.unomesa.com/mobile and uses Apple StoreKit for in-app subscription purchases. The restaurant plan and the signed-in user's role determine which features are available. The same eligibility rules apply to all restaurant accounts on iOS.
+
+To review the purchase flow, sign in to UnoMesa with the restaurant owner credentials provided in App Review Information. Open Settings (under More on the compact layout), then Subscription. On the restricted-access screen, the owner's subscription options are also available. Select 1 location to view Basic, Intermediate and Advanced, then select Monthly or Annual. Select 2, 3 or 4 locations to view the Advanced monthly package for that number of locations. Select Subscribe on a plan to open Apple's purchase sheet. Opening the catalog or changing the location count does not initiate a transaction. For an existing purchase, eligible owners can open Help with a purchase and select Restore purchases in the original restaurant.
+
+The purchase demo restaurant has an expired Basic monthly Apple sandbox purchase. UnoMesa's introductory trial is independent of that purchase. During an active trial, the home screen can still show trial access. A complimentary restaurant has access without purchasing. Staff cannot purchase subscriptions for the restaurant. A restaurant already billed by another provider continues with its original provider. In iOS the app explains this in the subscription screen.
+
+The restaurant administrator can open Settings → Support to authorize temporary access to that restaurant, choose the permission, or revoke access. The internal Support requests workspace is used by authorized UnoMesa support staff. Permissions expire after 24 hours and access is logged under Settings → Security. Basic includes reservations, customers and quotes. Intermediate adds staff scheduling. Advanced adds reports for authorized users.
+
+In the shared reservations interface, the duration can be set for an individual reservation. The restaurant's default duration is managed in Settings. The reservations map and list show the reservation count, guest count and deposits for the selected view.
+
+2. Mensaje en el hilo de App Review (inglés, una vez enviado el build 45)
+
+Hello App Review Team,
+
+We reviewed your Guideline 5.6 feedback and updated UnoMesa’s subscription screen. All four location options are now visible together. The screen explains which plans are monthly or annual and why some restaurant accounts cannot start an Apple purchase. If the App Store returns only part of a package’s catalog, the app now explains this and offers to reload the plans. We also clarified where an administrator authorizes temporary support access and what the support team can see once access is granted.
+
+The Review Notes describe how to reach all nine subscription products, restore an existing purchase and inspect the restaurant’s support permissions. If the behavior you observed was on another screen, could you share the feature, device and steps you used to reach it? We would be glad to reproduce it.
+
+Thank you,
+Marcelo Martinez
+UnoMesa
+
+3. Antes de pegar los textos (solo para Marcelo)
+
+• Publicá el cambio web en el proyecto que sirve www.unomesa.com/mobile. Si tu rama ya tiene cambios posteriores a la versión 108, integrá los archivos de facturación, estilos, configuración y pruebas modificados en la rama actual. Este envío no requiere ejecutar SQL.
+• Abrí UnoMesa.xcodeproj en el Mac, comprobá tu Team y que 45 esté libre, archivá la versión 1.0 (45) y cargala en App Store Connect. Si el número ya está ocupado, elegí el siguiente libre y actualizá estos textos.
+• Verificá en iPhone y iPad la cuenta de UnoMesa que vas a entregar. Anotá en las Review Notes los modelos y versiones de iOS/iPadOS que realmente probaste. Con surrpics comprobá que podés iniciar sesión y llegar a la hoja de compra. Si solo verificás el recorrido, cancelá la hoja antes de confirmar para conservar el estado de la cuenta. UnoMesa registró el vencimiento de Basic sandbox el 7 de diciembre de 2026 y la prueba gratuita del restaurante hasta el 17 de diciembre. Si hiciste otra compra desde entonces, revisá el estado y ajustá la descripción antes del envío.
+• En App Review Information → Sign-in information ingresá las credenciales de UnoMesa. En las notas privadas agregá las cuentas de demostración adicionales que efectivamente hayas probado, indicando su rol y qué pueden revisar. Para mostrar las funciones de pago y las operaciones podés usar dos restaurantes ficticios distintos. En el de compra no cargués datos de clientes reales. En el de operaciones, las reservas y cotizaciones de ejemplo facilitan la revisión. Si querés mostrar la vista interna de soporte, usá una grabación con datos ficticios.
+• En el envío verificá que estén seleccionados el nuevo build y las nueve suscripciones que vas a someter. La interfaz usa los precios y productos que devuelve Apple. Pegá las secciones 1 y 2 únicamente después de verificar que describen lo publicado y la cuenta entregada.
