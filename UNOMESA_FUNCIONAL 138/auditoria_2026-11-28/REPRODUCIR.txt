@@ -1,0 +1,11 @@
+Todas las pruebas y el benchmark son locales y usan datos ficticios.
+Desde la raíz del proyecto: npm ci y node --test --test-concurrency=2 tests/*.test.cjs.
+Las pruebas DOM requieren jsdom aparte y UNOMESA_JSDOM_MODULE apuntando al módulo.
+Dos pruebas de Chromium son opt-in y NO se ejecutaron en esta auditoría.
+Build: npm run build. Tipos: npx tsc --noEmit.
+Benchmark: node auditoria_2026-11-28/capacidad/benchmark.cjs.
+Requiere memoria suficiente (el ensayo terminó con aproximadamente1.61GiB RSS).
+El benchmark no conecta a Supabase ni demuestra rendimiento bajo concurrencia.
+Las notas por frente contienen rutas del entorno original; los logs se agrupan en validacion/.
+Las fuentes históricas de políticas son fixtures sin filas de negocio reales en tests/fixtures/.
+No ejecutar instalaciones históricas sobre producción.
