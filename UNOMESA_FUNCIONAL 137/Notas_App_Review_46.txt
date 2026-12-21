@@ -1,0 +1,19 @@
+REVIEW NOTES — UnoMesa 1.0 (46)
+
+UnoMesa helps restaurant teams manage reservations, floor plans, customers, quotes, public requests, staff schedules and reports. The iOS client loads our hosted restaurant interface from https://www.unomesa.com/mobile using WKWebView. It uses native Apple sign-in, a system browser session for Google sign-in, native printing and StoreKit for in-app subscriptions.
+
+To address the previous Guideline 5.6 concern, we added a guide explaining how features vary by account role, plan and billing eligibility. Before signing in, tap Features and access. The same guide is available in More and on the restricted-access screen. It describes plan limits, roles, subscription eligibility and the internal support workspace. The signed-in menu shows the user's current role and plan.
+
+For restaurant operations, sign in with the Advanced administrator demo account provided in App Review Information. Open Reservations, then switch between list and floor plan. Open More to find Customers, Schedules, Reports and Settings. Basic includes reservations, customers and quotes. Intermediate adds staff scheduling. Reports require both Advanced and an administrator role. Read-only members can view records without editing them.
+
+For in-app purchases, use the eligible owner account specified in App Review Information. Open More → Settings → Subscription. For one location, select Monthly or Annual to view Basic, Intermediate and Advanced. Select 2, 3 or 4 locations for the corresponding Advanced monthly package. Tap Subscribe to open Apple's purchase sheet. To restore an eligible purchase, use the original restaurant and the original Apple Account, then open Subscription → Help with a purchase → Restore purchases.
+
+The restaurant trial does not automatically bill the customer. If it ends without an active plan, the owner can still open subscription options from the restricted-access screen. Complimentary access does not require a purchase. Staff cannot subscribe for the owner. An existing subscription stays with its original billing provider to prevent duplicate charges. Apple sandbox transactions are verified for the signed-in owner's session and do not create live charges.
+
+The iOS app uses StoreKit for subscription purchases. New subscriptions on our separate website use Stripe. Existing web customers may still have a Lemon Squeezy subscription. Google Play handles Android purchases. The iOS app recognizes access obtained through other platforms and does not open Stripe or Lemon Squeezy checkout or their billing portals.
+
+Under Settings → Support, a restaurant administrator can grant temporary viewing or editing access and revoke it. An authorized UnoMesa staff account opens a separate Support requests workspace. Entering a restaurant requires a current permission from that restaurant, which expires after 24 hours or ends sooner when revoked or resolved. Support credentials are private because the workspace can contain information from multiple businesses.
+
+Build 46 uses the same nine explicit product identifiers for StoreKit discovery, purchases, transaction updates and restoration. We also limited StoreKit messages to the main UnoMesa window and added a manual reload option if the opening screen takes longer than 15 seconds. The hosted interface explains role and plan differences before sign-in and during use.
+
+If a feature appears inaccessible during review, please share the screen, steps and account role involved so we can reproduce the behavior. Thank you for reviewing UnoMesa.

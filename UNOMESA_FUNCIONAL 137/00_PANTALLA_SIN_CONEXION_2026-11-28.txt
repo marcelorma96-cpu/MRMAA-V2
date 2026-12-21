@@ -1,0 +1,47 @@
+UNOMESA · PANTALLA SIN CONEXIÓN Y BARRA INICIAL · 28 NOVIEMBRE 2026
+
+QUÉ CAMBIA
+Cuando se pierde internet después de entrar y cargar la pantalla, se conserva
+visible la información ya cargada, junto con el formulario o borrador abierto.
+Un aviso discreto indica que no hay conexión o que se está restableciendo.
+Las acciones quedan pausadas hasta recuperar y verificar la conexión; no se
+registran cambios sin conexión ni se crea una cola de operaciones pendientes.
+Las lecturas automáticas esperan a que vuelva internet. El regreso no recarga
+el documento ni reinicia la animación de apertura.
+
+ALCANCE
+No es un modo para abrir la app desde cero sin internet ni para trabajar sobre
+información descargada de forma permanente. Si se cierra/reinicia la app antes
+de recuperar la conexión, puede necesitar internet para abrir de nuevo.
+Una fecha o sucursal diferente no se presenta como si sus datos ya estuvieran
+cargados. La revocación de acceso, el cierre de sesión y MFA mantienen sus
+comprobaciones y bloqueos. No se guarda información privada adicional en disco.
+
+PUBLICACIÓN
+1. Publicar UNOMESA_FUNCIONAL.zip en el MISMO proyecto de Vercel, conservando
+   dominio, variables y proyecto Supabase. Luego cerrar y volver a abrir la app
+   una vez con internet para recibir esta web.
+2. La corrección de pérdida de conexión es compartida por iOS, iPad y Android.
+   No requiere una nueva build móvil ni SQL por este ajuste.
+3. Para quitar además la línea azul del inicio en iOS, usar UNOMESA_iOS.zip:
+   versión 1.0, build 32, y compilar/probar/firmar en Xcode antes de distribuir.
+   Esa línea era un UIProgressView nativo: no puede retirarse desde Vercel.
+   Android no tiene ese indicador horizontal y no necesita otro AAB por ello.
+
+DATOS Y ACTUALIZACIONES ANTERIORES
+No se borran áreas, reservas, clientes, cotizaciones ni horarios.
+No se ejecutó SQL ni se accedió a la base de producción. Los SQL incluidos se
+conservan sin cambios. El requisito anterior de 72_DESHACER_HORARIOS.sql sigue
+vigente para Deshacer en Horarios si aún no se instaló; no pertenece a este ajuste.
+Esta guía es texto de instrucciones: no se pega en el editor SQL.
+
+COMPROBACIÓN EN DISPOSITIVO
+Con internet, abrir Reservas o Plano y esperar los datos. Abrir una reserva o
+borrador; activar modo avión. La pantalla debe seguir visible sin sustituirse
+por Cargando UnoMesa; las acciones quedan pausadas. Al volver internet, debe
+continuar la misma pantalla y conservar el borrador.
+Comprobar también inicio desde cero, retorno de segundo plano y controles de
+sesión. En iOS build 32, confirmar que no aparece la línea azul al abrir.
+
+RESULTADOS DE VALIDACIÓN
+Consultar VALIDACION_PANTALLA_SIN_CONEXION_2026-11-28.txt.
