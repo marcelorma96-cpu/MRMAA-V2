@@ -1,0 +1,81 @@
+.scheduleModule .monthSelectors {
+  flex-wrap: wrap;
+  align-items: center;
+}
+.schedulePeriodSwitch {
+  display: inline-flex;
+  padding: 3px;
+  gap: 2px;
+  border: 1px solid var(--line);
+  border-radius: 12px;
+  background: var(--soft);
+}
+.schedulePeriodSwitch button {
+  flex: 1;
+  min-height: 40px;
+  min-width: 64px;
+  padding: 6px 12px;
+  border: 0;
+  border-radius: 9px;
+  background: transparent;
+  color: var(--muted);
+  font: inherit;
+  font-weight: 600;
+  white-space: nowrap;
+  cursor: pointer;
+}
+.schedulePeriodSwitch button[aria-pressed="true"] {
+  background: var(--paper);
+  color: var(--ink);
+  box-shadow: 0 1px 3px #0002;
+}
+.schedulePeriodSwitch button:focus-visible { outline: 2px solid var(--orange); }
+.monthlyTable .monthHeader [data-month-start="true"],
+.monthlyTable .monthRow [data-month-start="true"] { border-inline-start: 2px solid var(--orange); }
+@media (max-width: 760px) {
+  .scheduleModule .schedulePeriodSwitch { grid-column: 1 / -1; }
+}
+
+.monthlyTable[data-month-count="2"] .monthHeader [data-column-date] {
+  font-size: 12px;
+  font-weight: 700;
+  line-height: 1.15;
+}
+.monthlyTable[data-month-count="2"] .monthHeader [data-column-date] small {
+  font-size: 10px;
+  color: inherit;
+  opacity: .85;
+}
+
+.monthlyTable .monthAreaHeader.scheduleAreaNavigation {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  padding: 2px 8px 2px 12px;
+}
+.scheduleAreaNavigation h3 {
+  min-width: 0;
+  margin: 0;
+  flex: 1;
+}
+.scheduleAreaNavigation h3 i { flex-shrink: 0; }
+.scheduleAreaNavigation .scheduleNextMonth {
+  flex: none;
+  display: inline-flex;
+  align-items: center;
+  gap: 3px;
+  padding: 5px 8px;
+  min-height: 38px;
+  color: var(--ink);
+  background: var(--paper);
+  border: 1px solid var(--line);
+  border-radius: 9px;
+  font: inherit;
+  font-size: 13px;
+  font-weight: 650;
+  white-space: nowrap;
+  cursor: pointer;
+}
+.scheduleNextMonth[aria-disabled="true"] { cursor: progress; }
+@media print { .scheduleAreaNavigation .scheduleNextMonth { display: none; } }

@@ -1,0 +1,68 @@
+.setup {
+ --accent: #b8440a;
+ display: grid;
+ gap: 16px;
+ color: var(--ink);
+ text-align: left;
+ min-width: 0;
+}
+:global([data-theme="dark"]) .setup {--accent: #ffac71}
+.setup fieldset,.group {display:grid;gap:16px;min-width:0;padding:0;margin:0;border:none}
+.group {border-top:1px solid var(--line);padding-top:17px}
+.setup .hint {font-size:14px;font-weight:400;color:var(--muted);margin:0;line-height:1.45}
+.field,.setup label.field {display:grid;align-content:start;min-width:0;gap:7px;font-weight:650;font-size:14px;margin:0;color:inherit}
+.pair,.switcher,.actions,.shapes {display:grid;align-items:center;grid-template-columns:repeat(2,minmax(0,1fr));gap:12px;min-width:0}
+.pair {align-items:end}
+.switcher {grid-template-columns:minmax(0,1fr) auto}
+.setup input,.setup select,.setup .newRoom,.counter,.shapes button {
+ font:inherit;font-weight:500;font-size:16px;color:var(--ink);background:var(--paper);box-shadow:none;
+ border:1px solid var(--line);border-radius:12px;height:auto;min-height:46px;min-width:0;width:100%;margin:0;padding:9px 11px
+}
+.setup input,.setup select {text-overflow:ellipsis;scroll-margin-block:88px}
+.setup .newRoom {display:flex;gap:5px;align-items:center;justify-content:center;font-size:14px;font-weight:650;background:var(--soft);white-space:nowrap}
+.setup button:disabled {opacity:.48;cursor:default}
+.setup :is(button,summary,input,select):focus-visible {outline:2px solid var(--orange);outline-offset:1px}
+.setup .counter {display:grid;grid-template-columns:44px minmax(0,1fr) 44px;padding:0;align-items:stretch}
+.setup .counter button {display:grid;place-items:center;width:100%;min-width:0;min-height:44px;background:transparent;border:0;padding:0;color:var(--accent)}
+.setup .counter input {background:transparent;box-shadow:none;text-align:center;border:0;font-weight:700;padding:0;appearance:textfield;min-height:44px}
+.counter input::-webkit-inner-spin-button,.counter input::-webkit-outer-spin-button {appearance:none;margin:0}
+.shapes {grid-template-columns:repeat(3,minmax(0,1fr));gap:8px}
+.shapes button {display:flex;flex-direction:column;align-items:center;justify-content:center;gap:7px;font-size:14px;min-height:74px;font-weight:600}
+.square,.round,.rectangle {height:22px;width:22px;display:block;border:2px solid currentColor;background:color-mix(in srgb,currentColor 9%,transparent);border-radius:5px}
+.round {border-radius:50%}
+.rectangle {width:34px;height:20px;margin:1px 0}
+.shapes button[aria-pressed=true] {border-color:var(--orange);box-shadow:inset 0 0 0 .5px var(--orange);background:var(--orange-soft);color:var(--accent)}
+.labels {min-width:0}
+.labels summary{display:flex;list-style:none;align-items:center;gap:6px;cursor:pointer;font-size:14px;min-height:34px;font-weight:600}
+.labels summary::-webkit-details-marker {display:none}
+.labels summary strong {min-width:0;text-align:right;flex:1;white-space:nowrap;overflow:hidden;text-overflow:ellipsis;color:var(--muted);font-weight:500}
+.labels[open] summary svg {transform:rotate(180deg)}
+.labels[open] summary {margin-bottom:10px}
+.labels .hint {margin-top:6px}
+.summary {display:flex;align-items:center;justify-content:space-evenly;border-radius:12px;background:var(--soft);min-height:46px;font-size:14px;font-weight:600}
+.summary span {display:flex;align-items:center;gap:7px}
+.summary svg {color:var(--accent)}
+.actions {position:sticky;bottom:0;z-index:1;background:var(--paper);border-top:1px solid var(--line);padding:14px 0 4px;box-shadow:0 6px 0 var(--paper)}
+.actions p {grid-column:1/-1;color:#b42318;font-size:14px;line-height:1.4;margin:0}
+:global([data-theme="dark"]) .actions p {color:#ffa089}
+.actions button {min-width:0;min-height:46px;justify-content:center;font-size:15px;padding-inline:10px;gap:6px}
+@media(max-width:540px){
+ .setup,.setup fieldset,.group {gap:12px}
+ .group,.actions {padding-top:12px}
+ .setup .hint {font-size:13px}
+ .switcher,.pair,.actions {gap:8px}
+ .setup .field,.setup label.field {font-size:13px}
+ .setup .newRoom,.actions button {font-size:13px;padding-inline:7px}
+ .shapes {gap:5px}
+ .shapes button {font-size:12px;min-height:66px;padding:6px 1px}
+ .setup :is(input,select) {padding-inline:8px}
+ .setup .counter input {padding-inline:0}
+ .setup .counter {grid-template-columns:40px minmax(0,1fr) 40px}
+ .actions button svg {display:none}
+}
+@media(max-width:355px){
+ .setup .counter {grid-template-columns:34px minmax(0,1fr) 34px}
+ .shapes button,.actions button {font-size:11px}
+}
+
+@media(max-height:440px){.actions {position:static}}

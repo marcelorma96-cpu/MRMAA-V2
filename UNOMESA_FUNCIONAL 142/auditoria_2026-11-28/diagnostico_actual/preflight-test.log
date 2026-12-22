@@ -1,0 +1,10 @@
+✔ current isolation preflight returns all fifteen zero checks when tables are empty and remains read-only (3145.26288ms)
+✔ preflight distinguishes foreign and missing parents without returning records or running legacy triggers (1747.199084ms)
+ℹ tests 2
+ℹ suites 0
+ℹ pass 2
+ℹ fail 0
+ℹ cancelled 0
+ℹ skipped 0
+ℹ todo 0
+ℹ duration_ms 5086.48503
