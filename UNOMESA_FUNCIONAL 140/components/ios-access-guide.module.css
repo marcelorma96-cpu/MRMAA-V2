@@ -1,0 +1,17 @@
+button.link,button.menu,.sheet header button{font:600 15px/1.35 system-ui,sans-serif;min-height:44px;padding:10px 12px;cursor:pointer;border:0;border-radius:12px;white-space:normal;box-shadow:none}
+button.link{display:block;margin:3px auto;color:var(--ink,#1a2531);background:transparent;text-decoration:underline;text-underline-offset:4px}
+button.menu{width:100%;margin:8px 0;text-align:left;color:inherit;background:transparent;border:1px solid currentColor}
+dialog.sheet{position:fixed;inset:0;width:min(32rem,calc(100vw - 32px));max-width:none;max-height:min(84dvh,calc(100dvh - env(safe-area-inset-top) - env(safe-area-inset-bottom) - 32px));padding:0;margin:auto;border:0;border-radius:20px;background:#fff;color:#172333;overflow:auto;overscroll-behavior:contain;text-align:left;overflow-wrap:anywhere;box-shadow:0 14px 55px #0003}
+.sheet:not([open]){display:none}
+.sheet::backdrop{background:#08162499}
+.sheet header{display:flex;align-items:center;justify-content:space-between;gap:8px;padding:8px 16px 8px 20px;position:sticky;top:0;background:inherit;border-bottom:1px solid #8996a84d}
+.sheet header h2{font:700 18px/1.25 system-ui,sans-serif;letter-spacing:normal;margin:0;color:inherit}
+.sheet header button{background:#ffede2;color:#8d3307;flex-shrink:0}
+.sheet>div{padding:20px}
+.sheet h3{margin:22px 0 6px;font:700 16px/1.4 system-ui,sans-serif;color:inherit}
+.sheet h3:first-child{margin-top:0}
+.sheet p{font:400 15px/1.5 system-ui,sans-serif;color:inherit;margin:6px 0 12px}
+.sheet section.current{margin:0;padding:12px;font:600 15px/1.4 system-ui,sans-serif;border-radius:12px;background:#17886a1a}
+.sheet .current p{margin:6px 0 0}
+:global([data-theme="dark"]) .sheet{background:#162331;color:#f1f6ff}
+@media print{.sheet,.menu,.link{display:none!important}}

@@ -1,0 +1,68 @@
+{
+  "source_library_version": 228,
+  "date": "2026-11-28",
+  "production_connected": false,
+  "production_mutations": false,
+  "full_suite": {
+    "tests": 762,
+    "pass": 760,
+    "fail": 0,
+    "skip": 2,
+    "skip_reason": "Opt-in Chromium: session recovery portals and mobile startup"
+  },
+  "focused_final": {
+    "sql73": {
+      "pass": 9,
+      "fail": 0
+    },
+    "sql74": {
+      "pass": 9,
+      "fail": 0
+    },
+    "sql75": {
+      "pass": 8,
+      "fail": 0
+    },
+    "historical_rls": {
+      "pass": 4,
+      "fail": 0
+    }
+  },
+  "note": "Focused test counts overlap with full suite; do not sum as unique cases. SQL74 and SQL75 were added after the full run.",
+  "typescript": "passed",
+  "build": "passed Next16.4.6",
+  "npm_audit_production_vulnerabilities": 0,
+  "pending": [
+    "Current preflight counts for historical cross-tenant/orphan references",
+    "Values of plan resource limits and legacy table metadata",
+    "Actual installation of revised SQL73/74/75 and post-installation verification",
+    "Real-session staging integration and concurrent load/resource measurement"
+  ],
+  "confirmed_configuration": {
+    "source": "Confirmación directa de Marcelo, 2026-11-28",
+    "vercel_plan": "Pro",
+    "supabase_plan": "Pro",
+    "supabase_compute": "Micro",
+    "panel_inspected": false
+  },
+  "documentation_update": "Revised SQL74 after current diagnostic: email bootstrap preserved, two plan helpers gated; existing web code unchanged.",
+  "current_diagnostic": {
+    "generated_at_utc": "2026-11-29T05:16:06.984054+00:00",
+    "local_guatemala": "2026-11-28 23:16:06",
+    "database_bytes": 45239443,
+    "tables_v2": 63,
+    "functions_v2_complete": 225,
+    "source": "CSV supplied by Marcelo, not a live connection by the assistant"
+  },
+  "current_targeted_tests": {
+    "tests": 44,
+    "pass": 44,
+    "fail": 0,
+    "skip": 0,
+    "files": 6,
+    "logs": [
+      "diagnostico_actual/final-targeted-tests.log",
+      "diagnostico_actual/final-registration-tests.log"
+    ]
+  }
+}
