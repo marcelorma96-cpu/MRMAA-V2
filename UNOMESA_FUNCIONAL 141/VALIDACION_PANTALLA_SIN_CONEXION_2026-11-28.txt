@@ -1,0 +1,44 @@
+VALIDACIÓN · PANTALLA SIN CONEXIÓN · 28 NOVIEMBRE 2026
+
+PRUEBAS APROBADAS
+- 37 pruebas de sesión/Auth, DOM y carga de cuenta: session-transitions,
+  session-recovery-dom y home-startup-retry; sin fallos ni omisiones.
+- 48 pruebas de lecturas, plano, gestos, geometría e impresión: initial-read,
+  read-load, floor-area-sync, floor-area-visibility, floor-area-bounds,
+  floor-active-upgrade, floor-map-controls, floor-map-touch y floor-print-schedule.
+- 3 pruebas nuevas del componente real FloorPlan con hooks, efectos y RPC
+  controladas: retención del mismo día, fecha distinta/error401 y cambio de
+  restaurante con cancelación de lectura/respuesta tardía ignorada.
+Total: 88 pruebas automatizadas aprobadas.
+- TypeScript y compilación web de producción aprobados. El primer build se
+  detuvo por el aviso preexistente de seguridad de Next.js 16.4.3; al repetir
+  finalizó correctamente. No se modificaron dependencias; ese aviso requiere
+  una revisión de seguridad independiente.
+
+QUÉ SE COMPROBÓ
+- Pantalla y borradores autorizados permanecen montados; falla temporal usa
+  diálogo transparente sin loader ni fondo opaco, bloqueando acciones/portales.
+- Sin acceso inicial verificado no se revela la pantalla privada.
+- Rechazos explícitos 401/403, MFA, cambio de identidad y revocación conservan
+  bloqueo. Un deadline local de inactividad conocido cierra también offline.
+- Lecturas pausadas cuando no hay red y recuperación automática al volver.
+- Última página/lista y sus contadores se conservan si falla un refresh offline.
+- Otra fecha no queda habilitada con datos anteriores; otro restaurante no
+  muestra ni conserva en el componente su estado previo.
+
+LÍMITES DE VALIDACIÓN
+- La prueba Chromium con escenarios iPhone/Android fue actualizada y su fixture
+  compilada, pero no pudo ejecutarse: falta el binario del navegador y su descarga
+  fue bloqueada. No se contabilizó como aprobada. No se generaron capturas.
+- Las pruebas DOM usan jsdom; no sustituyen renderizado o interacción física
+  en Safari/WKWebView/Android. Comprobar modo avión y reconexión en dispositivos.
+- El proyecto iOS build32 elimina UIProgressView y su observador. Su estructura
+  fue revisada; no hay Xcode/swiftc aquí, por lo que no se compiló ni firmó un IPA.
+- Android se revisó sin cambios nativos: no tiene la barra horizontal de iOS.
+
+CONSERVACIÓN Y ENTREGA
+- Todos los archivos originales del paquete web se conservan; 43 SQL idénticos.
+- iOS conserva bundle ID, firma/configuración, almacenamiento, pagos y puentes;
+  solo se retira la barra nativa, se incrementa build31→32 y se actualizan guías.
+- Ninguna prueba usó cuentas reales o escribió datos en producción.
+- No se desplegó en Vercel ni se publicó en App Store/Google Play desde aquí.
