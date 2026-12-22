@@ -1,0 +1,24 @@
+VALIDACIÓN · ÁREAS SIN UBICAR · 28 NOVIEMBRE 2026
+
+- 35 pruebas focales aprobadas (29 existentes y 6 nuevas): sincronización,
+  geometría, actualización de planos activos, gestos, controles, impresión y
+  visibilidad de áreas. Sin fallos ni pruebas omitidas.
+- Casos nuevos: escritorio y táctil; área vacía sin ubicación; área vacía ubicada;
+  área histórica con mesas; exportación; editor y acción Ubicar; nivel vacío;
+  agenda y reservas impresas; estabilidad al agregar la primera mesa.
+- La sincronización se probó también al añadir otro catálogo posteriormente:
+  ninguna área vacía recibe ubicación y las áreas con mesas mantienen geometría.
+- Pruebas SQL con datos ficticios en PGlite: guardar distribución conserva
+  reservas, cotizaciones, clientes y asignaciones; área vacía sigue sin placement.
+- TypeScript: npx tsc --noEmit aprobado.
+- Compilación de producción: npm run build aprobado en el segundo intento.
+  El primero se detuvo por la advertencia preexistente de Next.js 16.4.3;
+  la advertencia sigue pendiente, sin cambios a dependencias en este ajuste.
+- Paquete comparado contra la versión anterior: 883 archivos originales
+  conservados, 43 SQL idénticos; solo cambios de visualización, pruebas y guías.
+- Revisión independiente: abrir editor y guardar no coloca áreas vacías;
+  las posiciones ya guardadas se conservan, incluidas las que una versión
+  anterior hubiese generado automáticamente, al no existir un origen registrado.
+- No se accedió ni se modificó la base de producción. No se publicó en Vercel.
+- Verificación de componentes renderizados y lógica; no prueba física nueva
+  en iPhone, iPad o Android. El cambio pertenece a la web compartida de las apps.
